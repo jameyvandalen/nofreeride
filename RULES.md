@@ -1,6 +1,6 @@
 # RULES.md - `nofreeride` v1 Rule Specification
 
-> **Version:** v0.1.3 (14 v1 rules)
+> **Version:** v0.1.4 (14 v1 rules)
 > **Companion doc:** [`DESIGN.md`](./DESIGN.md)
 > **Core principle:** Report **only what the static checker actually found** using fact-based, plain-English wording.
 
@@ -22,7 +22,7 @@ Every finding shows the **plain-English factual headline first** and a short, st
 - **Single line / next line:** `// nofreeride-ignore <rule-id>` *(optional reason after `--`)*
 - **Entire file:** `/* nofreeride-ignore-file <rule-id> */` at top of file.
 - **Visibility:** Every run prints the count **and exact `rule-id` + `file:line`** of suppressed findings so ignore comments stay visible in terminal and CI logs (suppressed findings still do not fail CI).
-- **Clean-run coverage notice:** Even when `0 findings` are reported, always print **what was scanned** and **what was NOT scanned** (RLS policies, WAF/CDN rules, provider dashboard settings, deep multi-hop helpers).
+- **Clean-run coverage notice:** Even when `0 findings` are reported, always print **what was scanned**, **what was NOT scanned** (RLS policies, WAF/CDN rules, provider dashboard settings, deep multi-hop helpers), and any files that **parsed with syntax errors** (rules still run on TypeScript's recovered AST).
 - **`nofreeride --help` / `nofreeride rules`:** Plain-English explanation of what `nofreeride` checks, its zero-telemetry promise, and every active rule.
 
 ### Quality Bar (Mandatory)
@@ -92,7 +92,7 @@ Every finding shows the **plain-English factual headline first** and a short, st
 
 #### Rule 5 - `stripe/fulfill-unpaid-order`
 - **Headline:** Checkout fulfillment does not check `payment_status`
-- **Severity:** `critical` | **Category:** `fulfillment`
+- **Severity:** `critical` (or `medium` with an explanatory note when at least one `checkout.sessions.create` is detected, no `paymentLinks.create` is present, and every detected checkout explicitly restricts `payment_method_types` to `["card"]` via an unmutated options object) | **Category:** `fulfillment`
 - **Flags when:** A webhook handler branches on `checkout.session.completed` and grants plans/credits/access without checking `session.payment_status` (e.g., `=== "paid"`).
 - **Considered safe:** Verifies `payment_status === "paid"` (or `payment_status !== "unpaid"` per current Stripe fulfillment docs) before fulfilling. *(Verify current wording against Stripe Checkout fulfillment docs when implementing.)*
 - **Risk:** Delayed payment methods (bank debits, vouchers, etc.) can fire `checkout.session.completed` before payment has actually settled.
@@ -100,7 +100,7 @@ Every finding shows the **plain-English factual headline first** and a short, st
 
 #### Rule 6 - `stripe/fulfill-from-success-url`
 - **Headline:** Plan or credit granted from success URL without checking Stripe
-- **Severity:** `critical` | **Category:** `fulfillment`
+- **Severity:** `critical` (or `medium` with an explanatory note when at least one `checkout.sessions.create` is detected, no `paymentLinks.create` is present, and every detected checkout explicitly restricts `payment_method_types` to `["card"]` via an unmutated options object) | **Category:** `fulfillment`
 - **Flags when:** A success/callback route or Server Component/Action (e.g., `app/success/**`, `app/checkout/success/**`, or handler reading `searchParams` / query params like `session_id`, `paid`, `success`) writes credits/subscriptions/entitlements to the DB without calling `stripe.checkout.sessions.retrieve(...)` and verifying `payment_status`.
 - **Considered safe:** Retrieves the session from Stripe server-side and checks `payment_status === "paid"` (ideally fulfilling strictly via verified webhooks and treating the success page as read-only display).
 - **Risk:** Visiting the success URL directly with crafted query params can trigger fulfillment without completing payment.
@@ -114,7 +114,7 @@ Every finding shows the **plain-English factual headline first** and a short, st
 - **Headline:** Checkout or credit amount comes from client input
 - **Severity:** `critical` | **Category:** `billing-logic`
 - **Flags when:**
-  - Request body / Server Action args supply **`amount`, `unit_amount`, `credits`, or `discount`** (note: do **NOT** match generic `tokens`, which collides with auth tokens) directly to Stripe Checkout/PaymentIntent creation or DB credit grants without server-side lookup, including Prisma `{ increment: <client input> }` nested under credit fields (`credits`, `balance`, `credit_balance`, `credits_remaining`, `credit_amount`, etc.). Non-credit increments like `views: { increment: body.n }` and plain bookkeeping inserts like `journal_entries.insert({ credit_amount })` are not flagged.
+  - Request body / Server Action args (including `Schema.parse(Object.fromEntries(formData))` and object-literal `Schema.parse({ amount: formData.get("amount") })`) supply **`amount`, `unit_amount`, `credits`, or `discount`** (note: do **NOT** match generic `tokens`, which collides with auth tokens) directly to Stripe Checkout/PaymentIntent creation or DB credit grants without server-side lookup, including Prisma `{ increment: <client input> }` nested under credit fields (`credits`, `balance`, `credit_balance`, `credits_remaining`, `credit_amount`, etc.). Non-credit increments like `views: { increment: body.n }`, plain bookkeeping inserts like `journal_entries.insert({ credit_amount })`, and server-side lookups from a parsed `planId` or server overrides after `...body` are not flagged.
   - **For `priceId` passed to Stripe Checkout:** do **NOT** flag `priceId` alone (Stripe still controls the charged amount for a valid Price ID). Flag **only** when the granted plan/credits are read from a *separate* client-supplied field instead of derived from the Price ID/server map.
 - **Considered safe:** Resolves amounts, credit grants, and plan entitlements from a server-side lookup map or authoritative DB record.
 - **Risk:** Client-controlled pricing or credit quantities can be edited in DevTools or `curl` before reaching your server.
@@ -151,7 +151,7 @@ Every finding shows the **plain-English factual headline first** and a short, st
 #### Rule 11 - `api/paid-route-no-auth`
 - **Headline:** Paid API route has no detected auth or signature check
 - **Severity:** `critical` | **Category:** `paid-api`
-- **Flags when:** A Next.js Route Handler (`app/api/**/route.ts`) or `"use server"` Server Action invokes a paid SDK (`openai`, `@anthropic-ai/sdk`, Vercel AI SDK `ai` / `@ai-sdk/*` `generateText`, `streamText`, `generateObject`, `streamObject`, `embed`, `embedMany`, and `ai`-imported `generateImage` / `generateSpeech` / `experimental_` variants, `resend`, or known paid API hosts via `fetch`) with no detected auth/signature check in the handler **or within one direct import**. Local functions sharing a Vercel AI SDK name (such as a local `embed()` helper) are ignored.
+- **Flags when:** A Next.js Route Handler (`app/api/**/route.ts`) or `"use server"` Server Action invokes a paid SDK (`openai`, `@anthropic-ai/sdk`, Vercel AI SDK `ai` / `@ai-sdk/*` `generateText`, `streamText`, `generateObject`, `streamObject`, `embed`, `embedMany`, and `ai`-imported `generateImage` / `generateSpeech` / `experimental_` variants, `resend`, or known paid API hosts via `fetch`) with no detected auth/signature check in the handler, **within one same-file helper, or within one direct import**. Local non-paid functions sharing a Vercel AI SDK name (such as a local `embed()` helper) and fixed-recipient Resend helpers (including when every call passes a string literal or `process.env.X` for `to`) are ignored.
 - **Exemptions (considered safe):**
   - Valid server auth checks: NextAuth/Auth.js `auth()`, `getServerSession()`, Clerk `auth()` / `currentUser()`, Firebase `verifyIdToken()`, **Supabase `getUser()` or `getClaims()`**.
   - **Do NOT accept bare Supabase `getSession()`** (Supabase explicitly warns server code must not trust it).

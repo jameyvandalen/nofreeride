@@ -26,7 +26,7 @@ npx nofreeride rules      # list all rules
 npx nofreeride --help
 ```
 
-Every run sorts findings by severity (`critical` to `info`) and prints a summary line, a paid API route inventory, any suppressed findings (with rule and `file:line`), what was scanned and what was not scanned. A run with `0 findings` does not mean an app is secure.
+Every run sorts findings by severity (`critical` to `info`) and prints a summary line, a paid API route inventory, any suppressed findings (with rule and `file:line`), files that parsed with syntax errors, what was scanned and what was not scanned. A run with `0 findings` does not mean an app is secure.
 
 ## Example
 
@@ -75,23 +75,23 @@ Full rule details, safe patterns and exemptions are in [RULES.md](./RULES.md). D
 
 ## Real-world testing notes
 
-On `v0.1.3`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories locally (read-only clones, no dependencies installed, no repo code executed). Five repos had no App Router handlers and were excluded from the totals below.
+On `v0.1.4`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories locally (read-only clones, no dependencies installed, no repo code executed). Five had no App Router handlers and were excluded. Across the remaining **27 App Router repos** (3,901 JS/TS files, 344 handlers and Server Actions, 0 skipped, 0 parsed with syntax errors), 10 reported 0 findings and 60 total findings came back:
 
-Totals across the 27 App Router repos (3,901 JS/TS files, 344 handlers and Server Actions, 0 parse-skipped files):
+| Category | Findings | Notes |
+| --- | ---: | --- |
+| Real exploitable | 16 | Across 6 repos (reported privately; unfixed repos are not named) |
+| Demo-only SDK examples | 21 | 4 open email relays, 17 unauthenticated demo routes |
+| Latent (card-only) | 10 | Across 9 repos; lowered to `medium` when all checkouts restrict `payment_method_types: ["card"]` |
+| Schema / retry error | 6 | Across 6 repos (no duplicate grants) |
+| Subtle replay risk | 1 | Unsigned query parameter on a signed webhook |
+| False positives | 6 | Single-repo FPs across 6 repos (0 repeat FPs after `v0.1.2`) |
 
-- 10 repos reported 0 findings
-- 60 total findings (down from 62 on `v0.1.1` after fixing a repeat false positive in `v0.1.2`):
-  - 16 real exploitable findings across 6 repos (privately reported to maintainers, unfixed repos are not named here)
-  - 21 demo-only findings in official SDK example routes (4 open email relays and 17 unauthenticated demos)
-  - 10 latent findings across 9 repos (missing `payment_status` checks, mitigated today by `payment_method_types: ["card"]`)
-  - 6 schema-mitigated or retry-error findings across 6 repos (no duplicate grants)
-  - 1 subtle replay-risk finding (unsigned query parameter on a signed webhook)
-  - 6 single-repo false positives across 6 repos (0 repeat false positives)
+Clean reference templates with 0 findings on `v0.1.4`: `vercel/chatbot` (`a8989b5`), `mickasmt/next-saas-stripe-starter` (`c6df229`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
 
-Clean reference templates that produced 0 findings on `v0.1.3`:
-- `vercel/chatbot` (`a8989b5`, 156 files, 23 handlers)
-- `mickasmt/next-saas-stripe-starter` (`c6df229`, 168 files, 6 handlers)
-- `KolbySisk/next-supabase-stripe-starter` (`9839fd4`, 57 files, 7 handlers)
+## Why not Semgrep or an AI review?
+
+- **vs. Semgrep:** Semgrep is great for general security and teams already running it. `nofreeride` is a zero-config, single-command check focused only on Next.js App Router, Stripe, Supabase, and AI SDK money logic, with cross-file one-hop checks (like verifying whether a webhook helper checks `payment_status` or syncs `subscription.status`) and only `typescript` as a runtime dependency.
+- **vs. an AI review:** AI reviews catch subtler business logic and cross-file flows that static rules miss, and they are worth running too. `nofreeride` gives fast, repeatable, deterministic checks in CI with zero API keys, zero network calls, and no code leaving your machine.
 
 ## Known limits
 
@@ -115,7 +115,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - run: npx nofreeride@0.1.3 --format md
+      - run: npx nofreeride@0.1.4 --format md
 ```
 
 Output formats: `--format terminal` (default), `--format md`, `--format json`.
@@ -143,7 +143,7 @@ The focus for now is depth on Next.js, Stripe, Supabase, and AI SDK billing logi
 - Stronger taint tracking for pricing and billing-ID rules
 - Baseline mode (ignore pre-existing findings in CI) and SARIF output if users ask for them
 
-If you hit a false positive or a missed billing bug, open an issue.
+If you hit a false positive or a missed billing bug, open an issue or see [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ## Security
 

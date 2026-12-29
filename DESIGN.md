@@ -3,7 +3,7 @@
 > **Name:** `nofreeride` (`npx nofreeride`)
 > **Tagline:** Finds the ways users can get your paid plans or API credits for free.
 > **Subtitle:** Local static checker for fulfillment, pricing, credit, billing-ID, and webhook bugs in Next.js + Stripe + Supabase apps.
-> **Version:** v0.1.3
+> **Version:** v0.1.4
 > **Companion doc:** [`RULES.md`](./RULES.md)
 > **License:** Apache-2.0
 > **Runtime / Language:** TypeScript (Node.js >= 20)
@@ -50,7 +50,8 @@
 ### Included in v1
 - 14 focused static rules targeting Next.js App Router + Server Actions, Stripe, Supabase, Vercel AI SDK, OpenAI (v4+), Anthropic, and Resend.
 - Auto-detection of stack dependencies (`package.json`), Next.js `proxy.ts` / `middleware.ts`, `tsconfig.json` `paths` aliases, and barrel re-exports.
-- Per-file error isolation (files that fail to parse are skipped and listed rather than aborting the scan).
+- Per-file error isolation (files that fail to read/crash are skipped and listed; files with syntax errors are reported separately under `parsedWithErrors` while rules still run on TypeScript's recovered AST).
+- Card-only `stripe/fulfill-unpaid-order` findings are lowered to `medium` (with an explanatory note) when at least one `checkout.sessions.create` is detected, no `paymentLinks.create` is present, and every detected checkout restricts `payment_method_types` to `["card"]`.
 - Route segments named `build`, `dist`, or `coverage` inside Next.js `app/` or `src/app/` are scanned, while non-Next.js build directories (such as `android/app/build` or standalone package `dist/` folders) stay skipped.
 - Handler/Server Action count in coverage output, severity-sorted findings with a `Found N issue(s): ...` summary line, and explicit `warnings` (terminal, Markdown, and JSON) when Next.js `pages/api/**` files exist or `0` App Router handlers are checked in a Next.js repo.
 - Suppressed findings printed with exact `rule-id` and `file:line`.
@@ -69,6 +70,7 @@
 
 ```text
 nofreeride/
+├── CONTRIBUTING.md         # Reporting, setup, and PR guidelines
 ├── DESIGN.md
 ├── RULES.md                # v1 rule catalog, safe patterns & limits
 ├── SECURITY.md             # Vulnerability reporting policy
