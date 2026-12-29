@@ -244,6 +244,179 @@ describe("Rule 9: billing/double-spend-credits", () => {
     });
     assert.equal(res.findings.length, 0);
   });
+
+  it("flags non-atomic read-check-subtract on balances named tokens", () => {
+    const res = scanVirtualRepo({
+      "app/api/spend-tokens/route.ts": `
+        export async function POST(req: Request) {
+          const { cost } = await req.json();
+          const { data: user } = await supabase
+            .from("users")
+            .select("tokens")
+            .eq("id", userId)
+            .single();
+          if (!user || user.tokens < cost) {
+            return Response.json({ error: "insufficient" }, { status: 402 });
+          }
+          await supabase.from("users").update({ tokens: user.tokens - cost }).eq("id", userId);
+          return Response.json({ ok: true });
+        }
+      `,
+      "lib/token-balance.ts": `
+        export async function spendTokenBalance(userId: string, cost: number) {
+          const row = await prisma.wallet.findUnique({ where: { id: userId } });
+          if (!row || row.token_balance < cost) throw new Error("insufficient");
+          await prisma.wallet.update({
+            where: { id: userId },
+            data: { token_balance: row.token_balance - cost },
+          });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId })).sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/spend-tokens/route.ts", ruleId: "billing/double-spend-credits" },
+        { file: "lib/token-balance.ts", ruleId: "billing/double-spend-credits" },
+      ],
+    );
+  });
+
+  it("passes updates inside a Serializable transaction", () => {
+    const res = scanVirtualRepo({
+      "lib/serializable.ts": `
+        import { Prisma } from "@prisma/client";
+        export async function spendStringIso(userId: string, cost: number) {
+          await prisma.$transaction(
+            async (tx) => {
+              const user = await tx.user.findUnique({ where: { id: userId } });
+              if (!user || user.credits < cost) throw new Error("insufficient");
+              await tx.user.update({
+                where: { id: userId },
+                data: { credits: user.credits - cost },
+              });
+            },
+            { isolationLevel: "Serializable" },
+          );
+        }
+        export async function spendEnumIso(userId: string, cost: number) {
+          await prisma.$transaction(
+            async (tx) => {
+              const user = await tx.user.findUnique({ where: { id: userId } });
+              if (!user || user.tokens < cost) throw new Error("insufficient");
+              await tx.user.update({
+                where: { id: userId },
+                data: { tokens: user.tokens - cost },
+              });
+            },
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+          );
+        }
+        export async function spendDrizzleIso(userId: string, cost: number) {
+          await db.transaction(
+            async (tx) => {
+              const user = await tx.select().from(users).where(eq(users.id, userId));
+              if (!user || user.credits < cost) throw new Error("insufficient");
+              await tx.update(users).set({ credits: user.credits - cost });
+            },
+            { isolationLevel: "serializable" },
+          );
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0, JSON.stringify(res.findings, null, 2));
+  });
+
+  it("still flags non-Serializable transactions, db instead of tx, singular consume_token, unrelated Serializable tx, and reads outside Serializable", () => {
+    const res = scanVirtualRepo({
+      "lib/default-tx.ts": `
+        export async function spendDefaultTx(userId: string, cost: number) {
+          await prisma.$transaction(async (tx) => {
+            const user = await tx.user.findUnique({ where: { id: userId } });
+            if (!user || user.credits < cost) throw new Error("insufficient");
+            await tx.user.update({ where: { id: userId }, data: { credits: user.credits - cost } });
+          });
+        }
+      `,
+      "lib/unrelated-tx.ts": `
+        export async function spendWithUnrelatedTx(userId: string, cost: number) {
+          await prisma.$transaction(
+            async (tx) => {
+              await tx.auditLog.create({ data: { userId } });
+            },
+            { isolationLevel: "Serializable" },
+          );
+          const user = await prisma.user.findUnique({ where: { id: userId } });
+          if (!user || user.credits < cost) throw new Error("insufficient");
+          await prisma.user.update({ where: { id: userId }, data: { credits: user.credits - cost } });
+        }
+      `,
+      "lib/read-outside-tx.ts": `
+        export async function spendReadOutsideTx(userId: string, cost: number) {
+          const user = await prisma.user.findUnique({ where: { id: userId } });
+          if (!user || user.credits < cost) throw new Error("insufficient");
+          await prisma.$transaction(
+            async (tx) => {
+              await tx.user.update({ where: { id: userId }, data: { credits: user.credits - cost } });
+            },
+            { isolationLevel: "Serializable" },
+          );
+        }
+      `,
+      "lib/write-uses-db.ts": `
+        export async function spendWriteUsesDb(userId: string, cost: number) {
+          await prisma.$transaction(
+            async (tx) => {
+              const user = await tx.user.findUnique({ where: { id: userId } });
+              if (!user || user.credits < cost) throw new Error("insufficient");
+              await prisma.user.update({ where: { id: userId }, data: { credits: user.credits - cost } });
+            },
+            { isolationLevel: "Serializable" },
+          );
+        }
+      `,
+      "lib/read-uses-db.ts": `
+        export async function spendReadUsesDb(userId: string, cost: number) {
+          await prisma.$transaction(
+            async (tx) => {
+              const user = await prisma.user.findUnique({ where: { id: userId } });
+              if (!user || user.credits < cost) throw new Error("insufficient");
+              await tx.user.update({ where: { id: userId }, data: { credits: user.credits - cost } });
+            },
+            { isolationLevel: "Serializable" },
+          );
+        }
+      `,
+      "lib/consume-token-rpc.ts": `
+        export async function spendWithInviteTokenRpc(userId: string, cost: number) {
+          await supabase.rpc("consume_token", { token: "abc" });
+          const { data: user } = await supabase.from("users").select("credits").eq("id", userId).single();
+          if (!user || user.credits < cost) throw new Error("insufficient");
+          await supabase.from("users").update({ credits: user.credits - cost }).eq("id", userId);
+        }
+      `,
+      "lib/raw-sql-serializable.ts": `
+        export async function spendWithSeparateRawSql(userId: string, cost: number) {
+          await db.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+          const user = await prisma.user.findUnique({ where: { id: userId } });
+          if (!user || user.credits < cost) throw new Error("insufficient");
+          await prisma.user.update({ where: { id: userId }, data: { credits: user.credits - cost } });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId })).sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "lib/consume-token-rpc.ts", ruleId: "billing/double-spend-credits" },
+        { file: "lib/default-tx.ts", ruleId: "billing/double-spend-credits" },
+        { file: "lib/raw-sql-serializable.ts", ruleId: "billing/double-spend-credits" },
+        { file: "lib/read-outside-tx.ts", ruleId: "billing/double-spend-credits" },
+        { file: "lib/read-uses-db.ts", ruleId: "billing/double-spend-credits" },
+        { file: "lib/unrelated-tx.ts", ruleId: "billing/double-spend-credits" },
+        { file: "lib/write-uses-db.ts", ruleId: "billing/double-spend-credits" },
+      ],
+    );
+  });
 });
 
 describe("Rule 10: billing/browser-writable-credits", () => {

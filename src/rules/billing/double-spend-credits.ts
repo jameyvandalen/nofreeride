@@ -8,14 +8,14 @@ import {
 } from "../../core/ast.js";
 import type { ParsedSourceFile, RuleImplementation } from "../../core/runner.js";
 import type { Finding } from "../../core/types.js";
-import { findObjectPropertyAssignments } from "./helpers.js";
+import { findObjectPropertyAssignments, unwrapExpr } from "./helpers.js";
 
 const BALANCE_FIELD_RE =
-  /\b(credits|currentCredits|credit_balance|creditBalance|credits_remaining|creditsRemaining|balance|currentBalance|remaining_credits|remainingCredits|quota)\b/;
-const BALANCE_GETTER_RE = /\b(get|fetch|load|read)(User)?(Credits|Balance|Quota)\s*\(/i;
-// Only atomic deduction RPC names (NOT read RPCs like `rpc("get_credits")` or `rpc("log_usage")`).
+  /\b(credits|currentCredits|credit_balance|creditBalance|credits_remaining|creditsRemaining|balance|currentBalance|remaining_credits|remainingCredits|quota|tokens|currentTokens|token_balance|tokenBalance|tokens_remaining|tokensRemaining|remaining_tokens|remainingTokens)\b/;
+const BALANCE_GETTER_RE = /\b(get|fetch|load|read)(User)?(Credits|Balance|Quota|Tokens)\s*\(/i;
+// Only atomic deduction RPC names (NOT read RPCs or singular token helpers like `consume_token`)
 const ATOMIC_DEDUCT_RPC_RE =
-  /^(deduct|decrement|spend|debit|consume|charge|use)_?(user_?)?(credits?|balance|quota)\b|\b(deduct|decrement|spend|debit|consume)_(credits?|balance|quota)\b/i;
+  /^(deduct|decrement|spend|debit|consume|charge|use)_?(user_?)?(credits?|balance|quota|tokens)\b|\b(deduct|decrement|spend|debit|consume)_(credits?|balance|quota|tokens)\b/i;
 
 const COMPARISON_OPS = new Set([
   ts.SyntaxKind.GreaterThanToken,
@@ -86,7 +86,7 @@ function hasBalanceReadAndCheck(fnBody: ts.Node): boolean {
     BALANCE_FIELD_RE.test(text);
   const hasHelperRead =
     BALANCE_GETTER_RE.test(text) ||
-    /\.rpc\s*\(\s*["']get_?(user_?)?(credits?|balance|quota)["']/i.test(text);
+    /\.rpc\s*\(\s*["']get_?(user_?)?(credits?|balance|quota|tokens)["']/i.test(text);
   if (!hasDirectDbRead && !hasHelperRead) return false;
 
   // Track boolean flags derived from balance comparisons: `const ok = credits >= cost; if (!ok) ...`
@@ -158,6 +158,110 @@ function isUnguardedDecrementObject(expr: ts.Expression): boolean {
   return findObjectPropertyAssignments(expr).some((p) => p.name === "decrement");
 }
 
+function isSerializableValue(expr: ts.Expression): boolean {
+  const unwrapped = unwrapExpr(expr);
+  const str = getStringLiteral(unwrapped);
+  if (str && /^serializable$/i.test(str)) return true;
+  if (ts.isPropertyAccessExpression(unwrapped) && /^serializable$/i.test(unwrapped.name.text)) {
+    return true;
+  }
+  if (ts.isIdentifier(unwrapped) && /^serializable$/i.test(unwrapped.text)) return true;
+  return false;
+}
+
+function hasSerializableTransactionOption(txCall: ts.CallExpression): boolean {
+  for (const rawArg of txCall.arguments) {
+    const arg = unwrapExpr(rawArg);
+    if (isSerializableValue(arg)) return true;
+    if (!ts.isObjectLiteralExpression(arg)) continue;
+    const props = findObjectPropertyAssignments(arg);
+    if (props.some((p) => p.name === "isolationLevel" && isSerializableValue(p.value))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const TX_READ_METHODS = new Set([
+  "select",
+  "findUnique",
+  "findFirst",
+  "findUniqueOrThrow",
+  "findFirstOrThrow",
+  "single",
+  "maybeSingle",
+  "first",
+]);
+
+function getRootReceiverName(call: ts.CallExpression): string | null {
+  let expr: ts.Expression = unwrapExpr(call.expression);
+  while (true) {
+    if (ts.isPropertyAccessExpression(expr)) {
+      expr = unwrapExpr(expr.expression);
+    } else if (ts.isCallExpression(expr)) {
+      expr = unwrapExpr(expr.expression);
+    } else {
+      break;
+    }
+  }
+  return ts.isIdentifier(expr) ? expr.text : null;
+}
+
+function hasTxBalanceRead(txBody: ts.Node, txParamName: string): boolean {
+  for (const call of findAll(txBody, ts.isCallExpression)) {
+    const method = getCalleeMethodName(call);
+    if (!method || !TX_READ_METHODS.has(method)) continue;
+    if (getRootReceiverName(call) === txParamName) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Only exempt updates whose read, check, and write all use the Serializable callbacks tx handle
+function isInsideSerializableTransaction(updateCall: ts.CallExpression): boolean {
+  const writeReceiver = getRootReceiverName(updateCall);
+  if (!writeReceiver) return false;
+
+  let current: ts.Node | undefined = updateCall.parent;
+
+  while (current) {
+    if (ts.isCallExpression(current)) {
+      const method = getCalleeMethodName(current);
+      if (
+        (method === "$transaction" || method === "transaction") &&
+        hasSerializableTransactionOption(current)
+      ) {
+        const txCallback = current.arguments
+          .map(unwrapExpr)
+          .find(
+            (arg): arg is ts.ArrowFunction | ts.FunctionExpression =>
+              (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) &&
+              arg.body !== undefined &&
+              updateCall.getStart() >= arg.body.getStart() &&
+              updateCall.getEnd() <= arg.body.getEnd(),
+          );
+        const firstParam = txCallback?.parameters[0];
+        const txParamName =
+          firstParam && ts.isIdentifier(firstParam.name) ? firstParam.name.text : null;
+        if (
+          txCallback &&
+          txParamName &&
+          writeReceiver === txParamName &&
+          hasTxBalanceRead(txCallback.body, txParamName) &&
+          hasBalanceReadAndCheck(txCallback.body)
+        ) {
+          return true;
+        }
+      }
+    }
+
+    current = current.parent;
+  }
+
+  return false;
+}
+
 function findNonAtomicSubtractUpdate(fnBody: ts.Node): ts.CallExpression | null {
   const subtractedVars = collectSubtractedBalanceVars(fnBody);
   const calls = findAll(fnBody, ts.isCallExpression);
@@ -165,6 +269,7 @@ function findNonAtomicSubtractUpdate(fnBody: ts.Node): ts.CallExpression | null 
   for (const call of calls) {
     const method = getCalleeMethodName(call);
     if (method !== "update" && method !== "set") continue;
+    if (isInsideSerializableTransaction(call)) continue;
 
     const firstArg = call.arguments[0];
     if (!firstArg || !ts.isObjectLiteralExpression(firstArg)) continue;
