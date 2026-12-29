@@ -1,6 +1,6 @@
 # RULES.md - `nofreeride` v1 Rule Specification
 
-> **Version:** v0.1.1 (14 v1 rules)
+> **Version:** v0.1.2 (14 v1 rules)
 > **Companion doc:** [`DESIGN.md`](./DESIGN.md)
 > **Core principle:** Report **only what the static checker actually found** using fact-based, plain-English wording.
 
