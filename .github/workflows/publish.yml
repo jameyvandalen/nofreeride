@@ -1,0 +1,42 @@
+name: Publish to npm
+
+# First-time trusted publishing setup:
+# 1. Push this public repository matching package.json `repository.url`.
+# 2. Temporarily set package.json `"version"` to `"0.0.1"`, publish the placeholder
+#    manually (`npm publish --access public` with 2FA) so the package exists on
+#    npmjs.com, then restore `"version"` to `"0.1.0"` before tagging.
+# 3. In npmjs.com package settings -> Trusted Publishers, link this GitHub repo and
+#    workflow (`publish.yml`), and allow `npm publish` (new trusted publishers allow
+#    only `npm stage publish` by default). Publish the real release tag within 2 days.
+# Requires Node 24+ (ships npm >= 11.5.1 for OIDC trusted publishing without NPM_TOKEN).
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Verify release tag matches package.json version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "Release tag ($TAG_VERSION) does not match package.json ($PKG_VERSION)"
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm publish --access public

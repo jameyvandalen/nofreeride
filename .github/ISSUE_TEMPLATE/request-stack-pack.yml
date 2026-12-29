@@ -1,0 +1,21 @@
+name: Request a Stack or Provider Pack
+description: Suggest a framework, payment provider, or paid API SDK for future support.
+labels: ["enhancement"]
+body:
+  - type: input
+    id: stack
+    attributes:
+      label: Framework / Provider / SDK
+      placeholder: e.g. Express, FastAPI, LemonSqueezy, Twilio
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: What billing, webhook, or abuse mistake should we check for?
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Link to official docs (optional)

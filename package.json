@@ -1,0 +1,52 @@
+{
+  "name": "nofreeride",
+  "version": "0.1.0",
+  "description": "Local static checker for fulfillment, pricing, credit, billing-ID, and webhook bugs in Next.js + Stripe + Supabase apps.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "jameyvandalen",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jameyvandalen/nofreeride.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jameyvandalen/nofreeride/issues"
+  },
+  "homepage": "https://github.com/jameyvandalen/nofreeride#readme",
+  "bin": {
+    "nofreeride": "./dist/cli/index.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run clean && npm run typecheck && npm test",
+    "clean": "node -e \"import('node:fs').then(fs => { fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('dist-test', { recursive: true, force: true }); })\""
+  },
+  "dependencies": {
+    "typescript": "^5.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  },
+  "keywords": [
+    "security",
+    "stripe",
+    "nextjs",
+    "supabase",
+    "billing",
+    "webhooks",
+    "static-analysis",
+    "cli"
+  ]
+}

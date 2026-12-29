@@ -1,0 +1,66 @@
+import { createProjectIndex, makeFinding, type ProjectIndex } from "../../core/ast.js";
+import type { ParsedSourceFile, RuleImplementation } from "../../core/runner.js";
+import type { Finding } from "../../core/types.js";
+import { getHandlerFunctions } from "../billing/helpers.js";
+import {
+  checkAuthStatus,
+  detectPaidApiCallsWithOneHop,
+  isFixedRecipientContactForm,
+} from "./helpers.js";
+
+export const paidRouteNoAuthRule: RuleImplementation = {
+  id: "api/paid-route-no-auth",
+  run(files: ParsedSourceFile[], project?: ProjectIndex): Finding[] {
+    const idx = project ?? createProjectIndex(files);
+    const findings: Finding[] = [];
+    const seen = new Set<string>();
+
+    for (const parsed of files) {
+      for (const handler of getHandlerFunctions(parsed, idx)) {
+        if (!handler.node.body) continue;
+
+        const targetFile = handler.ownerFile;
+        const { directCalls, viaHelperCalls } = detectPaidApiCallsWithOneHop(
+          handler.node.body,
+          targetFile,
+          idx,
+        );
+        const allPaid = [...directCalls, ...viaHelperCalls];
+        const firstPaidCall = allPaid[0];
+        if (!firstPaidCall) continue;
+
+        // Plain contact forms sending Resend emails only to a fixed server inbox are exempt.
+        if (
+          viaHelperCalls.length === 0 &&
+          isFixedRecipientContactForm(directCalls, handler.node, handler.isServerAction)
+        ) {
+          continue;
+        }
+
+        const { hasAuth, hasUnknownAuthHint, onlySupabaseGetSession } = checkAuthStatus(
+          handler.node.body,
+          targetFile,
+          idx,
+          handler.wrapperCalls,
+        );
+        if (hasAuth) continue;
+
+        const severity = hasUnknownAuthHint ? "medium" : undefined;
+        const note = onlySupabaseGetSession
+          ? "Supabase getSession() reads unverified cookies on the server; use getUser() or getClaims() instead."
+          : hasUnknownAuthHint
+            ? "An unrecognized auth-like helper or wrapper was found; verify it rejects unauthenticated callers."
+            : undefined;
+
+        const finding = makeFinding(this.id, targetFile, firstPaidCall.call, note, severity);
+        const key = `${finding.file}:${finding.line}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          findings.push(finding);
+        }
+      }
+    }
+
+    return findings;
+  },
+};
