@@ -12,9 +12,9 @@
 
 ## 1. Overview & Positioning
 
-`nofreeride` focuses on **money logic** in Next.js (App Router) + Stripe + Supabase + AI SDK applications: fulfillment, pricing, credits, billing IDs, webhooks, and exposed secret keys.
+`nofreeride` focuses on **money logic** in Next.js (App Router) + Stripe + Supabase + AI SDK applications: fulfillment, pricing, credits, billing IDs, webhooks and exposed secret keys.
 
-- Runs **100% locally** via `npx nofreeride` with zero accounts, zero API keys, and zero telemetry.
+- Runs **100% locally** via `npx nofreeride` with zero accounts, zero API keys and zero telemetry.
 - Reports findings in **plain English** with factual headlines and stable `rule-id`s for CI.
 - Reports **only what it actually checked** and never claims an app is "secure."
 
@@ -24,14 +24,14 @@
 
 1. **Webhook & Fulfillment Bugs (Stripe)**
    - Missing or bypassed signature checks on webhook route entrypoints.
-   - Raw-body parsing traps (`await req.json()` before `constructEvent`).
+   - Raw-body parsing traps (`await req.json()` in webhook routes or `JSON.stringify(...)` passed to `constructEvent`).
    - Empty or optional webhook secrets (`stripe-node` only added an empty-secret guard in `22.6.2`).
    - Fulfilling `checkout.session.completed` without gating on `payment_status`.
    - Granting plans or credits from success-page URL params without retrieving the session from Stripe and checking `payment_status`.
    - Non-idempotent increments or unkeyed inserts on retried webhook events.
 2. **Pricing, Billing IDs & Credit Logic**
-   - Client-supplied `amount`, `unit_amount`, `credits`, or `discount` trusted server-side (including cart `.map(...)` / `.reduce(...)` / `for...of` totals).
-   - Client-supplied `customerId` or `userId` passed straight into Stripe Billing Portal, subscriptions, or credit mutations without admin or server-side ownership checks.
+   - Client-supplied `amount`, `unit_amount`, `credits`, or `discount` trusted server-side (including cart `.map(...)` / `.reduce(...)` / `for...of` totals, exempting admin-guarded handlers).
+   - Client-supplied `customerId` or `userId` passed straight into Stripe Billing Portal, subscriptions or credit mutations without admin or server-side ownership checks.
    - Browser-writable balances (`.update({ credits })` or credit RPC calls inside `"use client"` code).
    - Non-atomic read-check-subtract credit deductions allowing concurrent double-spends.
 3. **High-Signal Paid API Abuse & Exposed Keys**
@@ -41,7 +41,7 @@
    - `NEXT_PUBLIC_` secrets or full-length literal provider keys (including Supabase `sb_secret_` and OpenAI `sk-svcacct-`) hardcoded in source code.
 4. **Operational Spend Controls**
    - OpenAI supports org and project hard spend limits (returning `429` once crossed, with a brief propagation delay).
-   - On providers/plans that still rely primarily on soft alerts or high default quotas, alerts alone do not cut off traffic instantly; configure hard caps or prepaid limits where supported.
+   - On providers/plans that still rely primarily on soft alerts or high default quotas, alerts alone do not cut off traffic instantly, configure hard caps or prepaid limits where supported.
 
 ---
 
@@ -70,6 +70,7 @@
 nofreeride/
 ├── DESIGN.md
 ├── RULES.md                # v1 rule catalog, safe patterns & limits
+├── SECURITY.md             # Vulnerability reporting policy
 ├── LICENSE                 # Apache-2.0
 ├── NOTICE                  # Attribution notice
 ├── README.md               # Quickstart, sample output, CI snippet, roadmap

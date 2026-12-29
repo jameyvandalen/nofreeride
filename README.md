@@ -43,7 +43,7 @@ Every run also prints a paid API route inventory, any suppressed findings (with 
 ## What it checks (v1, 14 rules)
 
 - **Stripe webhooks and fulfillment:** missing or bypassed signature checks on route entrypoints, `req.json()` before `constructEvent`, unguarded empty webhook secrets, unkeyed inserts or credit increments without `event.id`/session deduplication, fulfilling `checkout.session.completed` without checking `payment_status`, and granting access from success-page URL params without retrieving the session from Stripe and checking `payment_status`.
-- **Pricing, billing IDs, and credits:** client-supplied checkout/credit amounts (including cart `.map(...)` / `.reduce(...)` / `for...of` totals), client-supplied `customerId` or `userId` (exempting admin-guarded handlers and explicit server-side or DB ownership checks), non-atomic credit balance checks and deductions, and database credit/plan updates or credit RPCs inside `"use client"` files.
+- **Pricing, billing IDs, and credits:** client-supplied checkout/credit amounts (including cart `.map(...)` / `.reduce(...)` / `for...of` totals, exempting admin-guarded handlers), client-supplied `customerId` or `userId` (exempting admin-guarded handlers and explicit server-side or DB ownership checks), non-atomic credit balance checks and deductions, and database credit/plan updates or credit RPCs inside `"use client"` files.
 - **Paid APIs and keys:** paid AI/email routes with no verified auth or signature check (follows same-file, barrel, and one-hop imported auth helpers plus `tsconfig.json` `paths`; accepts Clerk, Auth.js, Supabase `getUser()`/`getClaims()`, Auth0, and NextAuth; rejects bare Supabase `getSession()`; exempts fixed-recipient contact forms; downgrades unrecognized auth-like helpers to `medium`), client-chosen AI models without a model allowlist, anonymous open email relays, and `NEXT_PUBLIC_` secrets or full-length literal provider keys (including Supabase `sb_secret_` and OpenAI `sk-svcacct-`) hardcoded in source code.
 
 Full rule details and safe patterns are in [RULES.md](./RULES.md). Design notes are in [DESIGN.md](./DESIGN.md).
@@ -73,8 +73,8 @@ jobs:
   billing-checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - run: npx nofreeride@0.1.0 --format md
@@ -105,6 +105,10 @@ File-level ignore (supports both `/* ... */` and `// ...`):
 - Optional BYO-LLM plain-English explainer (only after threat modeling prompt injection, redaction limits, and untrusted config URLs)
 
 If you hit a false positive or want another stack pack, open an issue.
+
+## Security
+
+To report a security vulnerability in `nofreeride` itself, see [SECURITY.md](./SECURITY.md).
 
 ## License
 
