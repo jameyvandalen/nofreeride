@@ -3,7 +3,7 @@
 > **Name:** `nofreeride` (`npx nofreeride`)
 > **Tagline:** Finds the ways users can get your paid plans or API credits for free.
 > **Subtitle:** Local static checker for fulfillment, pricing, credit, billing-ID, and webhook bugs in Next.js + Stripe + Supabase apps.
-> **Version:** v0.1.2
+> **Version:** v0.1.3
 > **Companion doc:** [`RULES.md`](./RULES.md)
 > **License:** Apache-2.0
 > **Runtime / Language:** TypeScript (Node.js >= 20)
@@ -30,9 +30,9 @@
    - Granting plans or credits from success-page URL params without retrieving the session from Stripe and checking `payment_status`.
    - Non-idempotent increments or unkeyed inserts on retried webhook events.
 2. **Pricing, Billing IDs & Credit Logic**
-   - Client-supplied `amount`, `unit_amount`, `credits`, or `discount` trusted server-side (including cart `.map(...)` / `.reduce(...)` / `for...of` totals, exempting admin-guarded handlers).
+   - Client-supplied `amount`, `unit_amount`, `credits`, or `discount` trusted server-side (including cart `.map(...)` / `.reduce(...)` / `for...of` totals and Prisma `{ increment: <client input> }` on credit fields, exempting admin-guarded handlers and plain bookkeeping fields).
    - Client-supplied `customerId` or `userId` passed straight into Stripe Billing Portal, subscriptions or credit mutations without admin or server-side ownership checks.
-   - Browser-writable balances (`.update({ credits })` or credit RPC calls inside `"use client"` code).
+   - Browser-writable balances (`.update({ credits })`, `is_premium` / `isPremium` on user/profile/account-style tables or credit RPC calls inside `"use client"` code).
    - Non-atomic read-check-subtract credit deductions allowing concurrent double-spends.
 3. **High-Signal Paid API Abuse & Exposed Keys**
    - Unauthenticated routes calling OpenAI, Anthropic, Vercel AI SDK, or Resend (exempting fixed-recipient contact forms, verified webhooks, and verified cron secrets).
@@ -51,7 +51,8 @@
 - 14 focused static rules targeting Next.js App Router + Server Actions, Stripe, Supabase, Vercel AI SDK, OpenAI (v4+), Anthropic, and Resend.
 - Auto-detection of stack dependencies (`package.json`), Next.js `proxy.ts` / `middleware.ts`, `tsconfig.json` `paths` aliases, and barrel re-exports.
 - Per-file error isolation (files that fail to parse are skipped and listed rather than aborting the scan).
-- Handler/Server Action count in coverage output, with an explicit warning when `0` App Router handlers are checked in a Next.js repo.
+- Route segments named `build`, `dist`, or `coverage` inside Next.js `app/` or `src/app/` are scanned, while non-Next.js build directories (such as `android/app/build` or standalone package `dist/` folders) stay skipped.
+- Handler/Server Action count in coverage output, severity-sorted findings with a `Found N issue(s): ...` summary line, and explicit `warnings` (terminal, Markdown, and JSON) when Next.js `pages/api/**` files exist or `0` App Router handlers are checked in a Next.js repo.
 - Suppressed findings printed with exact `rule-id` and `file:line`.
 - Minimal supply chain: only `typescript` as a runtime dependency, zero install scripts, npm provenance publishing via Node 24 OIDC.
 
@@ -84,11 +85,12 @@ nofreeride/
 │   │   ├── billing/        # Pricing, billing IDs, double-spend, browser writes (Rules 7-10)
 │   │   ├── api/            # Paid route auth, client model, open email relay (Rules 11-13)
 │   │   └── keys/           # NEXT_PUBLIC_ secrets & literal provider keys (Rule 14)
-│   └── reporters/          # Terminal, Markdown (--format md), JSON (--format json)
+│   └── reporters/          # Terminal, Markdown (--format md), JSON (--format json), summary sorting
 ├── examples/
 │   └── vulnerable-app/     # Sample vulnerable snippets for quick local testing
 ├── test/                   # Unit & regression test suite (Node built-in test runner)
 └── .github/
+    ├── assets/             # README banner image (not packed into npm tarball)
     ├── ISSUE_TEMPLATE/     # Bug / False Positive & Request a Stack Pack
     └── workflows/          # ci.yml (Node 20/22/24) & publish.yml (Node 24 OIDC provenance)
 ```

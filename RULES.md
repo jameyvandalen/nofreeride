@@ -1,6 +1,6 @@
 # RULES.md - `nofreeride` v1 Rule Specification
 
-> **Version:** v0.1.2 (14 v1 rules)
+> **Version:** v0.1.3 (14 v1 rules)
 > **Companion doc:** [`DESIGN.md`](./DESIGN.md)
 > **Core principle:** Report **only what the static checker actually found** using fact-based, plain-English wording.
 
@@ -114,7 +114,7 @@ Every finding shows the **plain-English factual headline first** and a short, st
 - **Headline:** Checkout or credit amount comes from client input
 - **Severity:** `critical` | **Category:** `billing-logic`
 - **Flags when:**
-  - Request body / Server Action args supply **`amount`, `unit_amount`, `credits`, or `discount`** (note: do **NOT** match generic `tokens`, which collides with auth tokens) directly to Stripe Checkout/PaymentIntent creation or DB credit grants without server-side lookup.
+  - Request body / Server Action args supply **`amount`, `unit_amount`, `credits`, or `discount`** (note: do **NOT** match generic `tokens`, which collides with auth tokens) directly to Stripe Checkout/PaymentIntent creation or DB credit grants without server-side lookup, including Prisma `{ increment: <client input> }` nested under credit fields (`credits`, `balance`, `credit_balance`, `credits_remaining`, `credit_amount`, etc.). Non-credit increments like `views: { increment: body.n }` and plain bookkeeping inserts like `journal_entries.insert({ credit_amount })` are not flagged.
   - **For `priceId` passed to Stripe Checkout:** do **NOT** flag `priceId` alone (Stripe still controls the charged amount for a valid Price ID). Flag **only** when the granted plan/credits are read from a *separate* client-supplied field instead of derived from the Price ID/server map.
 - **Considered safe:** Resolves amounts, credit grants, and plan entitlements from a server-side lookup map or authoritative DB record.
 - **Risk:** Client-controlled pricing or credit quantities can be edited in DevTools or `curl` before reaching your server.
@@ -139,7 +139,7 @@ Every finding shows the **plain-English factual headline first** and a short, st
 #### Rule 10 - `billing/browser-writable-credits`
 - **Headline:** Credit or plan field updated directly from browser code
 - **Severity:** `critical` | **Category:** `billing-logic`
-- **Flags when:** Inside a `"use client"` file (or client hook/component), a database client call (`.update(...)`, `.upsert(...)`, `.insert(...)`) modifies billing/entitlement columns such as `credits`, `balance`, `plan`, `tier`, `subscription_status`, or `is_pro`.
+- **Flags when:** Inside a `"use client"` file (or client hook/component), a database client call (`.update(...)`, `.upsert(...)`, `.insert(...)`, `updateDoc`, `setDoc`) modifies billing/entitlement columns such as `credits`, `balance`, `plan`, `tier`, `subscription_status`, or `is_pro`, OR modifies `is_premium` / `isPremium` on a user/profile/account-style table or Firestore collection (content tables like `articles`, `user_posts`, and subcollections like `users/{uid}/posts/{id}` are excluded).
 - **Considered safe:** All billing/credit writes happen in server-only Route Handlers, Server Actions, or verified webhooks. *(Note: actual database protection also depends on Supabase RLS, which `nofreeride` does not inspect.)*
 - **Risk:** Even if RLS happens to block it today, placing balance/plan updates in browser code signals trust in the client and breaks immediately if a policy is loosened.
 - **Fix:** Move all credit, balance, and plan mutations strictly to server-side handlers/RPCs backed by server-verified auth or Stripe webhooks.
@@ -151,7 +151,7 @@ Every finding shows the **plain-English factual headline first** and a short, st
 #### Rule 11 - `api/paid-route-no-auth`
 - **Headline:** Paid API route has no detected auth or signature check
 - **Severity:** `critical` | **Category:** `paid-api`
-- **Flags when:** A Next.js Route Handler (`app/api/**/route.ts`) or `"use server"` Server Action invokes a paid SDK (`openai`, `@anthropic-ai/sdk`, Vercel AI SDK `ai` / `@ai-sdk/*` `generateText` / `streamText`, `resend`, or known paid API hosts via `fetch`) with no detected auth/signature check in the handler **or within one direct import**.
+- **Flags when:** A Next.js Route Handler (`app/api/**/route.ts`) or `"use server"` Server Action invokes a paid SDK (`openai`, `@anthropic-ai/sdk`, Vercel AI SDK `ai` / `@ai-sdk/*` `generateText`, `streamText`, `generateObject`, `streamObject`, `embed`, `embedMany`, and `ai`-imported `generateImage` / `generateSpeech` / `experimental_` variants, `resend`, or known paid API hosts via `fetch`) with no detected auth/signature check in the handler **or within one direct import**. Local functions sharing a Vercel AI SDK name (such as a local `embed()` helper) are ignored.
 - **Exemptions (considered safe):**
   - Valid server auth checks: NextAuth/Auth.js `auth()`, `getServerSession()`, Clerk `auth()` / `currentUser()`, Firebase `verifyIdToken()`, **Supabase `getUser()` or `getClaims()`**.
   - **Do NOT accept bare Supabase `getSession()`** (Supabase explicitly warns server code must not trust it).
