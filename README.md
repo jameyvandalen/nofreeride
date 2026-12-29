@@ -79,14 +79,16 @@ On `v0.1.4`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories l
 
 | Category | Findings | Notes |
 | --- | ---: | --- |
-| Real exploitable | 16 | Across 6 repos (reported privately; unfixed repos are not named) |
+| Real bugs | 16 | Across 6 repos (13 caller-triggerable, 3 missing webhook dedup, reported privately, unfixed repos are not named) |
 | Demo-only SDK examples | 21 | 4 open email relays, 17 unauthenticated demo routes |
 | Latent (card-only) | 10 | Across 9 repos; lowered to `medium` when all checkouts restrict `payment_method_types: ["card"]` |
 | Schema / retry error | 6 | Across 6 repos (no duplicate grants) |
 | Subtle replay risk | 1 | Unsigned query parameter on a signed webhook |
-| False positives | 6 | Single-repo FPs across 6 repos (0 repeat FPs after `v0.1.2`) |
+| False positives | 6 | Single-repo FPs across these same 27 repos (0 repeat FPs after `v0.1.2` was tuned on them) |
 
-Clean reference templates with 0 findings on `v0.1.4`: `vercel/chatbot` (`a8989b5`), `mickasmt/next-saas-stripe-starter` (`c6df229`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
+Excluding the 21 demo only SDK example routes, 16 of the remaining 39 findings were real bugs. Because `v0.1.2` was tuned on these same 27 repos, a future run on unseen repos is still needed to measure false positives out of sample.
+
+Clean reference templates with 0 findings on `v0.1.4`: `vercel/chatbot` (`a8989b5`), `nextjs/saas-starter` (`6e33e58`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
 
 ## Why not Semgrep or an AI review?
 
@@ -95,7 +97,12 @@ Clean reference templates with 0 findings on `v0.1.4`: `vercel/chatbot` (`a8989b
 
 ## Known limits
 
-Static checks cannot inspect Supabase RLS policies, WAF or CDN rate limits, provider dashboard settings, cross-tenant org membership logic or deep multi-hop helper chains beyond direct imports and barrels. Legacy `openai` v3 (`createChatCompletion`) and Next.js Pages Router (`pages/api/**`) are not covered in v1. Whenever Next.js `pages/api/**` files exist (or a Next.js repo has 0 App Router handlers or Server Actions), `nofreeride` prints an explicit warning in terminal, Markdown and JSON output.
+Static checks cannot inspect Supabase RLS policies, WAF or CDN rate limits, provider dashboard settings, cross-tenant org membership logic or deep multi-hop helper chains beyond direct imports and barrels.
+
+Not covered in v1:
+
+- Routers and frameworks outside Next.js App Router: Pages Router (`pages/api/**`), Hono, tRPC, Express and Fastify. When `pages/api/**` files exist (or a Next.js repo has 0 App Router handlers or Server Actions), `nofreeride` prints an explicit warning in terminal, Markdown and JSON output.
+- AI SDKs and methods not matched yet: `@google/genai`, Replicate, OpenAI transcription (`audio.transcriptions.create`), legacy `openai` v3 (`createChatCompletion`) and Vercel AI SDK 6 agents. Direct `fetch` calls to `api.openai.com`, `api.anthropic.com`, `api.resend.com`, `generativelanguage.googleapis.com`, `api.deepseek.com` and `openrouter.ai/api` are covered.
 
 Specific deferred edge cases and tradeoffs are tracked in [issue #5 (Known detection gaps)](https://github.com/jameyvandalen/nofreeride/issues/5).
 
@@ -144,6 +151,12 @@ The focus for now is depth on Next.js, Stripe, Supabase, and AI SDK billing logi
 - Baseline mode (ignore pre-existing findings in CI) and SARIF output if users ask for them
 
 If you hit a false positive or a missed billing bug, open an issue or see [CONTRIBUTING.md](./CONTRIBUTING.md).
+
+## How this was built
+
+This project is AI assisted. I used AI to speed up writing code, tests and documentation. I directed the scope, reviewed the code, tested edge cases, verified the real repo findings by hand and reported the findings to maintainers privately.
+
+The scanner itself doesn't use AI. It runs fixed rules locally and your code never leaves your machine.
 
 ## Security
 
