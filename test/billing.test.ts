@@ -107,6 +107,94 @@ describe("Rule 7: billing/price-from-client", () => {
     });
     assert.equal(res.findings.length, 0);
   });
+
+  it("flags client-controlled Prisma credits increment across credit field names on user table", () => {
+    const res = scanVirtualRepo({
+      "app/api/topup-credits/route.ts": `
+        export async function POST(req: Request) {
+          const body = await req.json();
+          await prisma.user.update({
+            where: { id: "user_1" },
+            data: { credits: { increment: body.credits } },
+          });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/topup-remaining-snake/route.ts": `
+        export async function POST(req: Request) {
+          const body = await req.json();
+          await prisma.user.update({
+            where: { id: "user_1" },
+            data: { credits_remaining: { increment: body.credits } },
+          });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/topup-remaining-camel/route.ts": `
+        export async function POST(req: Request) {
+          const body = await req.json();
+          await prisma.user.update({
+            where: { id: "user_1" },
+            data: { creditsRemaining: { increment: body.credits } },
+          });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/topup-amount-snake/route.ts": `
+        export async function POST(req: Request) {
+          const body = await req.json();
+          await prisma.user.update({
+            where: { id: "user_1" },
+            data: { credit_amount: { increment: body.amount } },
+          });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/topup-amount-camel/route.ts": `
+        export async function POST(req: Request) {
+          const body = await req.json();
+          await prisma.user.update({
+            where: { id: "user_1" },
+            data: { creditAmount: { increment: body.amount } },
+          });
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 5);
+    assert.ok(res.findings.every((f) => f.ruleId === "billing/price-from-client"));
+  });
+
+  it("allows non-credit increment like views and server-constant credit increment", () => {
+    const res = scanVirtualRepo({
+      "app/api/views/route.ts": `
+        export async function POST(req: Request) {
+          const body = await req.json();
+          await prisma.post.update({
+            where: { id: "post_1" },
+            data: { views: { increment: body.n } },
+          });
+          await prisma.creditLedger.update({
+            where: { id: "ledger_1" },
+            data: { views: { increment: body.n } },
+          });
+          await prisma.user.update({
+            where: { id: "user_1" },
+            data: { credits: { increment: 100 } },
+          });
+          await supabase.from("journal_entries").insert({
+            debit_amount: body.debit_amount,
+            credit_amount: body.credit_amount,
+          });
+          await prisma.journalEntry.create({
+            data: { debitAmount: body.debitAmount, creditAmount: body.creditAmount },
+          });
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0);
+  });
 });
 
 describe("Rule 8: billing/client-supplied-id", () => {
@@ -453,6 +541,52 @@ describe("Rule 10: billing/browser-writable-credits", () => {
             await fetch("/api/checkout", { method: "POST", body: JSON.stringify({ plan: "pro" }) });
           }
           return <button onClick={upgrade}>{plan}</button>;
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0);
+  });
+
+  it("flags is_premium and isPremium writes on user/profile/account tables and premium entitlement RPCs", () => {
+    const res = scanVirtualRepo({
+      "components/UpgradePremium.tsx": `
+        "use client";
+        import { doc, updateDoc } from "firebase/firestore";
+        export function UpgradePremium({ userId, subId }: { userId: string; subId: string }) {
+          async function upgradeSupabase() {
+            await supabase.from("user_profiles").update({ is_premium: true }).eq("id", userId);
+            await supabase.from("accounts").upsert({ isPremium: true });
+            await supabase.rpc("set_user_premium", { uid: userId });
+            await supabase.rpc("grant_premium_access", { uid: userId });
+          }
+          async function upgradeFirestore() {
+            await updateDoc(doc(db, "users", userId), { isPremium: true });
+            await updateDoc(doc(db, "users", userId, "subscriptions", subId), { isPremium: true });
+          }
+          return <button onClick={upgradeSupabase}>Upgrade</button>;
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 6);
+    assert.ok(res.findings.every((f) => f.ruleId === "billing/browser-writable-credits"));
+  });
+
+  it("does not flag is_premium on content tables, subcollections, template paths, or content RPCs", () => {
+    const res = scanVirtualRepo({
+      "components/ArticleForm.tsx": `
+        "use client";
+        import { doc, updateDoc } from "firebase/firestore";
+        export function ArticleForm({ user, articleId, postId }: { user: { id: string }; articleId: string; postId: string }) {
+          async function publish() {
+            await supabase.from("articles").insert({ title: "Hello", is_premium: true, user_id: user.id });
+            await supabase.from("user_posts").insert({ title: "Hello", is_premium: true });
+            await supabase.from("team_templates").insert({ name: "T1", isPremium: true });
+            await updateDoc(doc(db, "articles", articleId), { isPremium: true });
+            await updateDoc(doc(db, "users", user.id, "posts", postId), { isPremium: true });
+            await updateDoc(doc(db, \`articles/\${user.id}\`), { isPremium: true });
+            await supabase.rpc("add_premium_article", { title: "Hello" });
+          }
+          return <button onClick={publish}>Publish</button>;
         }
       `,
     });

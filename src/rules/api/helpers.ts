@@ -25,13 +25,20 @@ import {
 } from "../billing/helpers.js";
 import { hasEffectiveConstructEvent, statementAlwaysExits } from "../stripe/helpers.js";
 
-const VERCEL_AI_FUNCTIONS = new Set([
+const LEGACY_VERCEL_AI_FUNCTIONS = new Set([
   "generateText",
   "streamText",
   "generateObject",
   "streamObject",
   "embed",
   "embedMany",
+]);
+
+const STRICT_VERCEL_AI_FUNCTIONS = new Set([
+  "generateImage",
+  "experimental_generateImage",
+  "generateSpeech",
+  "experimental_generateSpeech",
 ]);
 
 const PAID_FETCH_HOSTS: { pattern: RegExp; provider: string }[] = [
@@ -60,9 +67,63 @@ function getImportedPackages(sourceFile: ts.SourceFile): Set<string> {
   return pkgs;
 }
 
+function getVercelAiBindings(sourceFile: ts.SourceFile): {
+  directNames: Set<string>;
+  namespaces: Set<string>;
+} {
+  const directNames = new Set<string>();
+  const namespaces = new Set<string>();
+
+  for (const stmt of sourceFile.statements) {
+    if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;
+    const mod = getStringLiteral(stmt.moduleSpecifier);
+    if (mod !== "ai") continue;
+
+    const named = stmt.importClause.namedBindings;
+    if (named && ts.isNamedImports(named)) {
+      for (const el of named.elements) {
+        const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+        if (
+          LEGACY_VERCEL_AI_FUNCTIONS.has(importedName) ||
+          STRICT_VERCEL_AI_FUNCTIONS.has(importedName)
+        ) {
+          directNames.add(el.name.text);
+        }
+      }
+    } else if (named && ts.isNamespaceImport(named)) {
+      namespaces.add(named.name.text);
+    }
+  }
+
+  return { directNames, namespaces };
+}
+
+function getLocallyDefinedFunctionNames(sourceFile: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  for (const fn of findAll(sourceFile, ts.isFunctionDeclaration)) {
+    if (fn.name) names.add(fn.name.text);
+  }
+  for (const decl of findAll(sourceFile, ts.isVariableDeclaration)) {
+    if (
+      ts.isIdentifier(decl.name) &&
+      decl.initializer &&
+      (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
+    ) {
+      names.add(decl.name.text);
+    }
+  }
+  return names;
+}
+
 export function detectPaidApiCalls(root: ts.Node, sourceFile: ts.SourceFile): PaidApiCall[] {
   const pkgs = getImportedPackages(sourceFile);
-  const hasVercelAi = pkgs.has("ai") || [...pkgs].some((p) => p.startsWith("@ai-sdk/"));
+  const hasDynamicAiImport = findAll(sourceFile, ts.isCallExpression).some(
+    (c) => c.expression.kind === ts.SyntaxKind.ImportKeyword && getStringLiteral(c.arguments[0]) === "ai",
+  );
+  const hasVercelAi =
+    pkgs.has("ai") || hasDynamicAiImport || [...pkgs].some((p) => p.startsWith("@ai-sdk/"));
+  const vercelAi = getVercelAiBindings(sourceFile);
+  const localFnNames = getLocallyDefinedFunctionNames(sourceFile);
   const hasAnthropicImport = pkgs.has("@anthropic-ai/sdk");
   const results: PaidApiCall[] = [];
 
@@ -70,7 +131,22 @@ export function detectPaidApiCalls(root: ts.Node, sourceFile: ts.SourceFile): Pa
     const fullName = getCalleeName(call);
     const method = getCalleeMethodName(call);
 
-    if (hasVercelAi && method && VERCEL_AI_FUNCTIONS.has(method)) {
+    const isDirectOrNamespaceAiCall =
+      (ts.isIdentifier(call.expression) && vercelAi.directNames.has(call.expression.text)) ||
+      (ts.isPropertyAccessExpression(call.expression) &&
+        ts.isIdentifier(call.expression.expression) &&
+        vercelAi.namespaces.has(call.expression.expression.text) &&
+        (LEGACY_VERCEL_AI_FUNCTIONS.has(call.expression.name.text) ||
+          STRICT_VERCEL_AI_FUNCTIONS.has(call.expression.name.text)));
+
+    // Keep legacy matching for the original 6 functions (wrappers, dynamic import, re-exports) while skipping same-file functions like local `embed()`.
+    const isLegacyAiCall =
+      hasVercelAi &&
+      method !== null &&
+      LEGACY_VERCEL_AI_FUNCTIONS.has(method) &&
+      !localFnNames.has(method);
+
+    if (isDirectOrNamespaceAiCall || isLegacyAiCall) {
       results.push({ call, provider: "Vercel AI SDK" });
       continue;
     }

@@ -111,6 +111,123 @@ describe("Rule 11: api/paid-route-no-auth", () => {
     });
     assert.equal(res.findings.length, 0);
   });
+
+  it("flags generateImage, generateSpeech, and experimental_ functions imported from ai", () => {
+    const res = scanVirtualRepo({
+      "app/api/img/route.ts": `
+        import { openai } from "@ai-sdk/openai";
+        import { generateImage } from "ai";
+        export async function POST(req: Request) {
+          const { prompt } = await req.json();
+          const result = await generateImage({ model: openai.image("dall-e-3"), prompt });
+          return Response.json(result);
+        }
+      `,
+      "app/api/img-exp/route.ts": `
+        import { openai } from "@ai-sdk/openai";
+        import { experimental_generateImage as genImg } from "ai";
+        export async function POST(req: Request) {
+          const { prompt } = await req.json();
+          const result = await genImg({ model: openai.image("dall-e-3"), prompt });
+          return Response.json(result);
+        }
+      `,
+      "app/api/speech/route.ts": `
+        import { openai } from "@ai-sdk/openai";
+        import { generateSpeech } from "ai";
+        export async function POST(req: Request) {
+          const { text } = await req.json();
+          const result = await generateSpeech({ model: openai.speech("tts-1"), text });
+          return Response.json(result);
+        }
+      `,
+      "app/api/speech-exp/route.ts": `
+        import * as ai from "ai";
+        import { openai } from "@ai-sdk/openai";
+        export async function POST(req: Request) {
+          const { text } = await req.json();
+          const result = await ai.experimental_generateSpeech({ model: openai.speech("tts-1"), text });
+          return Response.json(result);
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId })).sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/img-exp/route.ts", ruleId: "api/paid-route-no-auth" },
+        { file: "app/api/img/route.ts", ruleId: "api/paid-route-no-auth" },
+        { file: "app/api/speech-exp/route.ts", ruleId: "api/paid-route-no-auth" },
+        { file: "app/api/speech/route.ts", ruleId: "api/paid-route-no-auth" },
+      ],
+    );
+  });
+
+  it("ignores local functions sharing Vercel AI SDK names like embed when not imported from ai", () => {
+    const res = scanVirtualRepo({
+      "app/api/widget/route.ts": `
+        import { openai } from "@ai-sdk/openai";
+        import { tool } from "ai";
+        function embed(url: string) {
+          return { html: \`<iframe src="\${url}"></iframe>\`, provider: Boolean(openai && tool) };
+        }
+        const generateImage = (src: string) => ({ src });
+        export async function POST(req: Request) {
+          const { url } = await req.json();
+          return Response.json({ a: embed(url), b: generateImage(url) });
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0);
+  });
+
+  it("still flags legacy Vercel AI SDK calls via wrapAISDK, dynamic import, destructured namespace, and local re-export", () => {
+    const res = scanVirtualRepo({
+      "lib/ai.ts": `export { generateText } from "ai";\n`,
+      "app/api/wrapped/route.ts": `
+        import * as ai from "ai";
+        import { openai } from "@ai-sdk/openai";
+        const { generateText } = wrapAISDK(ai);
+        export async function POST(req: Request) {
+          const { prompt } = await req.json();
+          return Response.json(await generateText({ model: openai("gpt-4o-mini"), prompt }));
+        }
+      `,
+      "app/api/dynamic/route.ts": `
+        import { openai } from "@ai-sdk/openai";
+        export async function POST(req: Request) {
+          const { generateText } = await import("ai");
+          const { prompt } = await req.json();
+          return Response.json(await generateText({ model: openai("gpt-4o-mini"), prompt }));
+        }
+      `,
+      "app/api/destructured/route.ts": `
+        import * as ai from "ai";
+        import { openai } from "@ai-sdk/openai";
+        const { generateText } = ai;
+        export async function POST(req: Request) {
+          const { prompt } = await req.json();
+          return Response.json(await generateText({ model: openai("gpt-4o-mini"), prompt }));
+        }
+      `,
+      "app/api/reexported/route.ts": `
+        import { openai } from "@ai-sdk/openai";
+        import { generateText } from "@/lib/ai";
+        export async function POST(req: Request) {
+          const { prompt } = await req.json();
+          return Response.json(await generateText({ model: openai("gpt-4o-mini"), prompt }));
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId })).sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/destructured/route.ts", ruleId: "api/paid-route-no-auth" },
+        { file: "app/api/dynamic/route.ts", ruleId: "api/paid-route-no-auth" },
+        { file: "app/api/reexported/route.ts", ruleId: "api/paid-route-no-auth" },
+        { file: "app/api/wrapped/route.ts", ruleId: "api/paid-route-no-auth" },
+      ],
+    );
+  });
 });
 
 describe("Rule 12: api/client-chosen-model", () => {

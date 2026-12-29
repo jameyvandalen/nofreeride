@@ -434,7 +434,7 @@ export function checksPaymentStatusGating(
 // Whole-word billing/entitlement identifiers: "plan" never matches "plants" or "lesson_plans",
 // "pro" never matches "provider"/"product"/"process", while snake_case RPCs like `add_credits` match cleanly.
 const BILLING_WORD_RE =
-  /(?:^|[^a-z])(credits?|credit_?balance|creditBalance|credits_?remaining|creditsRemaining|balance|tiers?|subscriptions?|user_?subscriptions?|userSubscription|orders?|entitlements?|licenses?|purchases?|quotas?|wallets?|topups?|is_?pro|isPro|pro_?plan|subscription_?status|subscriptionStatus)(?:$|[^a-z])|\bplans?\b/i;
+  /(?:^|[^a-z])(credits?|credit_?balance|creditBalance|credits_?remaining|creditsRemaining|balance|tiers?|subscriptions?|user_?subscriptions?|userSubscription|orders?|entitlements?|licenses?|purchases?|quotas?|wallets?|topups?|is_?pro|isPro|is_?premium|isPremium|pro_?plan|subscription_?status|subscriptionStatus)(?:$|[^a-z])|\bplans?\b/i;
 
 export function looksLikeBillingWrite(call: ts.CallExpression): boolean {
   if (isStripeSdkCall(call)) return false;

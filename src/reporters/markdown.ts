@@ -1,4 +1,5 @@
 import type { ScanResult } from "../core/types.js";
+import { formatFindingsSummary, sortFindingsBySeverity } from "./summary.js";
 
 export function formatMarkdown(result: ScanResult): string {
   const lines: string[] = [];
@@ -13,14 +14,19 @@ export function formatMarkdown(result: ScanResult): string {
 
   if (result.findings.length === 0) {
     lines.push("No findings reported by active static rules. *This does not mean your app is secure.*");
-    if (result.stack.nextjs && result.coverage.handlersChecked === 0) {
+    for (const warning of result.warnings) {
       lines.push("");
-      lines.push(
-        "> Warning: Next.js was detected, but 0 App Router handlers or Server Actions were checked (Pages Router is not scanned in v1).",
-      );
+      lines.push(`> Warning: ${warning}`);
     }
   } else {
-    for (const f of result.findings) {
+    const sortedFindings = sortFindingsBySeverity(result.findings);
+    lines.push(formatFindingsSummary(sortedFindings));
+    for (const warning of result.warnings) {
+      lines.push("");
+      lines.push(`> Warning: ${warning}`);
+    }
+    lines.push("");
+    for (const f of sortedFindings) {
       lines.push(`## [${f.severity.toUpperCase()}] ${f.title}`);
       lines.push(`- **Rule:** \`${f.ruleId}\``);
       lines.push(`- **File:** \`${f.file}:${f.line}:${f.column}\``);

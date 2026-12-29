@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 import ts from "typescript";
 import { detectStack } from "../detector/index.js";
@@ -9,19 +9,99 @@ import { V1_RULES } from "./rules-meta.js";
 import { applySuppressions, type ParsedSuppressions, parseSuppressions } from "./suppressions.js";
 import type { Finding, RouteInventoryItem, ScanResult, SkippedFile } from "./types.js";
 
-const IGNORED_DIRS = new Set([
+const ALWAYS_IGNORED_DIRS = new Set([
   "node_modules",
   ".git",
   ".next",
-  "dist",
   "dist-test",
-  "build",
-  "coverage",
   ".turbo",
   ".vercel",
 ]);
 
+const BUILD_OUTPUT_DIRS = new Set(["dist", "build", "coverage"]);
+
 const CODE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
+
+function isNextWorkspaceDir(dir: string): boolean {
+  if (
+    existsSync(join(dir, "next.config.js")) ||
+    existsSync(join(dir, "next.config.mjs")) ||
+    existsSync(join(dir, "next.config.ts")) ||
+    existsSync(join(dir, "next.config.cjs"))
+  ) {
+    return true;
+  }
+  const pkgPath = join(dir, "package.json");
+  if (!existsSync(pkgPath)) return false;
+  try {
+    const raw = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    return Boolean(raw.dependencies?.next || raw.devDependencies?.next);
+  } catch {
+    return false;
+  }
+}
+
+function hasNonNextAppMarker(appDir: string): boolean {
+  return (
+    existsSync(join(appDir, "package.json")) ||
+    existsSync(join(appDir, "build.gradle")) ||
+    existsSync(join(appDir, "build.gradle.kts")) ||
+    existsSync(join(appDir, "AndroidManifest.xml")) ||
+    existsSync(join(appDir, "Cargo.toml")) ||
+    existsSync(join(appDir, "Podfile")) ||
+    existsSync(join(appDir, "CMakeLists.txt"))
+  );
+}
+
+// Count `pages/api/**` only when its owning directory is a Next.js workspace or has no `package.json` (avoids flagging Astro `src/pages/api/`).
+function isNextPagesApiFile(rootDir: string, relPath: string): boolean {
+  const match = /^(?:(.*)\/)?pages\/api\//.exec(relPath);
+  if (!match) return false;
+
+  const prefix = match[1] ?? "";
+  let ownerDir = rootDir;
+  if (prefix) {
+    const segments = prefix.split("/");
+    const ownerSegments = segments[segments.length - 1] === "src" ? segments.slice(0, -1) : segments;
+    ownerDir = ownerSegments.length > 0 ? join(rootDir, ...ownerSegments) : rootDir;
+  }
+
+  return isNextWorkspaceDir(ownerDir) || !existsSync(join(ownerDir, "package.json"));
+}
+
+// Allow route segments named `build`, `dist`, or `coverage` inside Next.js `app/` or `src/app/` while skipping native/package build dirs like `android/app/build`.
+function isInsideNextAppDir(
+  rootDir: string,
+  currentDir: string,
+  rootHasPackageJson: boolean,
+  rootIsNext: boolean,
+): boolean {
+  const relDir = relative(rootDir, currentDir).replaceAll("\\", "/");
+  if (!relDir) return false;
+
+  const segments = relDir.split("/");
+  for (let i = 0; i < segments.length; i++) {
+    if (segments[i] !== "app") continue;
+
+    const appAbsDir = join(rootDir, ...segments.slice(0, i + 1));
+    if (hasNonNextAppMarker(appAbsDir)) continue;
+
+    if (i === 0 || (i === 1 && segments[0] === "src")) {
+      if (rootIsNext || !rootHasPackageJson) return true;
+      continue;
+    }
+
+    const wsSegments = segments[i - 1] === "src" ? segments.slice(0, i - 1) : segments.slice(0, i);
+    if (isNextWorkspaceDir(join(rootDir, ...wsSegments))) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 export interface ParsedSourceFile {
   file: string;
@@ -34,16 +114,21 @@ export interface RuleImplementation {
   run(files: ParsedSourceFile[], project?: ProjectIndex): Finding[];
 }
 
-function collectSourceFiles(rootDir: string): string[] {
+function collectSourceFiles(rootDir: string, rootHasPackageJson: boolean, rootIsNext: boolean): string[] {
   const results: string[] = [];
 
   function walkDir(dir: string): void {
     const entries = readdirSync(dir, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name)) {
-          walkDir(join(dir, entry.name));
+        if (ALWAYS_IGNORED_DIRS.has(entry.name)) continue;
+        if (
+          BUILD_OUTPUT_DIRS.has(entry.name) &&
+          !isInsideNextAppDir(rootDir, dir, rootHasPackageJson, rootIsNext)
+        ) {
+          continue;
         }
+        walkDir(join(dir, entry.name));
         continue;
       }
       if (!entry.isFile()) continue;
@@ -73,7 +158,8 @@ export function scanProject(targetDir: string, rules: RuleImplementation[] = [])
 
   const stack = detectStack(targetDir);
   const aliases = loadTsConfigPaths(targetDir);
-  const filePaths = collectSourceFiles(targetDir);
+  const rootIsNext = stack.nextjs || isNextWorkspaceDir(targetDir);
+  const filePaths = collectSourceFiles(targetDir, stack.hasPackageJson, rootIsNext);
   const parsedFiles: ParsedSourceFile[] = [];
   const skippedFiles: SkippedFile[] = [];
   const suppressionsByFile = new Map<string, ParsedSuppressions>();
@@ -146,11 +232,30 @@ export function scanProject(targetDir: string, rules: RuleImplementation[] = [])
     routeInventory = [];
   }
 
+  const pagesApiCount = filePaths.filter((p) =>
+    isNextPagesApiFile(targetDir, relative(targetDir, p).replaceAll("\\", "/")),
+  ).length;
+  const warnings: string[] = [];
+  if (pagesApiCount > 0 && stack.nextjs && handlersChecked === 0) {
+    warnings.push(
+      `Found ${pagesApiCount} file(s) under pages/api/** and 0 App Router handlers or Server Actions were checked (Next.js Pages Router is not scanned in v1).`,
+    );
+  } else if (pagesApiCount > 0) {
+    warnings.push(
+      `Found ${pagesApiCount} file(s) under pages/api/** (Next.js Pages Router is not scanned in v1).`,
+    );
+  } else if (stack.nextjs && handlersChecked === 0) {
+    warnings.push(
+      "Next.js was detected, but 0 App Router handlers or Server Actions were checked (Pages Router is not scanned in v1).",
+    );
+  }
+
   return {
     targetDir,
     stack,
     findings: active,
     suppressed,
+    warnings,
     routeInventory,
     coverage: {
       filesScanned: parsedFiles.length,

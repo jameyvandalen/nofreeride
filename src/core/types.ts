@@ -71,6 +71,7 @@ export interface ScanResult {
   stack: DetectedStack;
   findings: Finding[];
   suppressed: SuppressedFinding[];
+  warnings: string[];
   routeInventory: RouteInventoryItem[];
   coverage: ScanCoverage;
 }

@@ -1,4 +1,5 @@
 import type { ScanResult, Severity } from "../core/types.js";
+import { formatFindingsSummary, sortFindingsBySeverity } from "./summary.js";
 
 const useColor =
   Boolean(process.stdout.isTTY) && !process.env.NO_COLOR && process.env.TERM !== "dumb";
@@ -38,16 +39,17 @@ export function formatTerminal(result: ScanResult): string {
   if (result.findings.length === 0) {
     lines.push(paint("32", "0 findings reported by active static rules."));
     lines.push("Note: 0 findings does not mean your app is secure.");
-    if (result.stack.nextjs && result.coverage.handlersChecked === 0) {
-      lines.push(
-        paint(
-          "33",
-          "Warning: Next.js was detected, but 0 App Router handlers or Server Actions were checked (Pages Router is not scanned in v1).",
-        ),
-      );
+    for (const warning of result.warnings) {
+      lines.push(paint("33", `Warning: ${warning}`));
     }
   } else {
-    for (const f of result.findings) {
+    const sortedFindings = sortFindingsBySeverity(result.findings);
+    lines.push(paint("1", formatFindingsSummary(sortedFindings)));
+    for (const warning of result.warnings) {
+      lines.push(paint("33", `Warning: ${warning}`));
+    }
+    lines.push("");
+    for (const f of sortedFindings) {
       lines.push(`✖ ${severityLabel(f.severity)}  ${paint("1", f.title)}`);
       lines.push(`  Rule: ${f.ruleId}`);
       lines.push(`  File: ${f.file}:${f.line}:${f.column}`);

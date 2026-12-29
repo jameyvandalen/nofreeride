@@ -728,4 +728,36 @@ describe("Rule 6: stripe/fulfill-from-success-url", () => {
     });
     assert.equal(res.findings.length, 0);
   });
+
+  it("recognizes is_premium and isPremium as billing writes in Stripe rules", () => {
+    const res = scanVirtualRepo({
+      "app/api/webhooks/stripe/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          if (event.type === "checkout.session.completed") {
+            const session = event.data.object as any;
+            await supabase.from("profiles").update({ is_premium: true }).eq("id", session.metadata.userId);
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/checkout/success/page.tsx": `
+        export default async function SuccessPage({ searchParams }: { searchParams: { session_id?: string } }) {
+          if (searchParams.session_id) {
+            await prisma.user.update({ where: { id: "u1" }, data: { isPremium: true } });
+          }
+          return <div>Done</div>;
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => f.ruleId).sort(),
+      ["stripe/fulfill-from-success-url", "stripe/fulfill-unpaid-order"],
+    );
+  });
 });

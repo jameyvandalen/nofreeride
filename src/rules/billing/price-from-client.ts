@@ -17,6 +17,7 @@ import {
   getHandlerFunctions,
   hasAdminAuthorization,
   QUANTITY_FIELD_RE,
+  unwrapExpr,
 } from "./helpers.js";
 
 const STRIPE_AMOUNT_PROPS = new Set([
@@ -32,17 +33,32 @@ const STRIPE_AMOUNT_PROPS = new Set([
 const DB_CREDIT_PROPS = new Set([
   "credits",
   "balance",
+  "credit_balance",
+  "creditBalance",
+  "credits_remaining",
+  "creditsRemaining",
   "credit_amount",
   "creditAmount",
   "amount",
   "discount",
 ]);
 
+const CREDIT_INCREMENT_PROPS = new Set([
+  "credits",
+  "balance",
+  "credit_balance",
+  "creditBalance",
+  "credits_remaining",
+  "creditsRemaining",
+  "credit_amount",
+  "creditAmount",
+]);
+
 const SEPARATE_PLAN_OR_CREDIT_META = new Set(["credits", "creditAmount", "credit_amount", "plan", "tier"]);
 
-// Whole-word billing/credit tables only (deliberately excludes generic `user`, `profile`, `order`, `expense`).
+// Whole word billing/credit tables only (deliberately excludes generic `user`, `profile`, `order`, `expense` and plain bookkeeping `credit_amount`).
 const DB_CREDIT_TABLE_RE =
-  /\b(credits?|credit_?balance|creditBalance|credit_?ledger|creditLedger|wallets?|billing|subscriptions?|topups?|entitlements?)\b/i;
+  /\b(credits?|credit_?balance|creditBalance|credits?_?remaining|credit_?amount\b\s*:\s*\{\s*increment|credit_?ledger|creditLedger|wallets?|billing|subscriptions?|topups?|entitlements?)\b/i;
 
 function isStripeCheckoutOrPaymentCall(call: ts.CallExpression): boolean {
   const name = getCalleeName(call);
@@ -167,6 +183,30 @@ export const priceFromClientRule: RuleImplementation = {
             const props = findObjectPropertyAssignments(call);
             for (const prop of props) {
               if (!DB_CREDIT_PROPS.has(prop.name)) continue;
+
+              const unwrappedValue = unwrapExpr(prop.value);
+              if (CREDIT_INCREMENT_PROPS.has(prop.name) && ts.isObjectLiteralExpression(unwrappedValue)) {
+                let flaggedIncrement = false;
+                for (const sub of unwrappedValue.properties) {
+                  let incExpr: ts.Expression | null = null;
+                  if (
+                    ts.isPropertyAssignment(sub) &&
+                    ((ts.isIdentifier(sub.name) && sub.name.text === "increment") ||
+                      (ts.isStringLiteral(sub.name) && sub.name.text === "increment"))
+                  ) {
+                    incExpr = sub.initializer;
+                  } else if (ts.isShorthandPropertyAssignment(sub) && sub.name.text === "increment") {
+                    incExpr = sub.name;
+                  }
+                  if (incExpr && getClientFieldName(incExpr, inputs)) {
+                    report(prop.node);
+                    flaggedIncrement = true;
+                    break;
+                  }
+                }
+                if (flaggedIncrement) break;
+              }
+
               const clientField = getClientFieldName(prop.value, inputs);
               if (!clientField) continue;
               if (/(amount|price|credit|balance|discount)/i.test(clientField)) {
