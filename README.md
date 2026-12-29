@@ -77,7 +77,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - run: npx nofreeride@0.1.0 --format md
+      - run: npx nofreeride@0.1.1 --format md
 ```
 
 Output formats: `--format terminal` (default), `--format md`, `--format json`.

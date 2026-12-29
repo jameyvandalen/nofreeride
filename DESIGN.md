@@ -3,7 +3,7 @@
 > **Name:** `nofreeride` (`npx nofreeride`)
 > **Tagline:** Finds the ways users can get your paid plans or API credits for free.
 > **Subtitle:** Local static checker for fulfillment, pricing, credit, billing-ID, and webhook bugs in Next.js + Stripe + Supabase apps.
-> **Version:** v0.1.0
+> **Version:** v0.1.1
 > **Companion doc:** [`RULES.md`](./RULES.md)
 > **License:** Apache-2.0
 > **Runtime / Language:** TypeScript (Node.js >= 20)
