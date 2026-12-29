@@ -7,14 +7,14 @@
   "author": "jameyvandalen",
   "repository": {
     "type": "git",
-    "url": "https://github.com/jameyvandalen/nofreeride.git"
+    "url": "git+https://github.com/jameyvandalen/nofreeride.git"
   },
   "bugs": {
     "url": "https://github.com/jameyvandalen/nofreeride/issues"
   },
   "homepage": "https://github.com/jameyvandalen/nofreeride#readme",
   "bin": {
-    "nofreeride": "./dist/cli/index.js"
+    "nofreeride": "dist/cli/index.js"
   },
   "files": [
     "dist",
