@@ -1,6 +1,6 @@
 {
   "name": "nofreeride",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Local static checker for fulfillment, pricing, credit, billing-ID, and webhook bugs in Next.js + Stripe + Supabase apps.",
   "type": "module",
   "license": "Apache-2.0",
