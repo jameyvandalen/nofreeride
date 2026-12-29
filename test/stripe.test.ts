@@ -4,7 +4,22 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { scanProject } from "../src/core/runner.js";
+import { V1_RULE_IMPLEMENTATIONS } from "../src/rules/index.js";
 import { STRIPE_RULES } from "../src/rules/stripe/index.js";
+
+function scanAllRules(files: Record<string, string>) {
+  const dir = mkdtempSync(join(tmpdir(), "nofreeride-stripe-all-"));
+  try {
+    for (const [relPath, content] of Object.entries(files)) {
+      const fullPath = join(dir, relPath);
+      mkdirSync(dirname(fullPath), { recursive: true });
+      writeFileSync(fullPath, content, "utf8");
+    }
+    return scanProject(dir, V1_RULE_IMPLEMENTATIONS);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 function scanVirtualRepo(files: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), "nofreeride-stripe-"));
@@ -77,6 +92,182 @@ describe("Rule 1: stripe/webhook-not-verified", () => {
       `,
     });
     assert.equal(res.findings.length, 0);
+  });
+
+  it("flags api/stripe-hook and neutral paths branching on Stripe events without importing stripe", () => {
+    const res = scanVirtualRepo({
+      "app/api/stripe-hook/route.ts": `
+        export async function POST(req: Request) {
+          const event = await req.json();
+          if (event.type === "checkout.session.completed") {
+            await db.update(users).set({ plan: "pro" });
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/billing/events/route.ts": `
+        export async function POST(req: Request) {
+          const event = await req.json();
+          switch (event.type) {
+            case "invoice.paid":
+              return Response.json({ ok: true });
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/billing/dispatch/route.ts": `
+        const HANDLERS: Record<string, (e: any) => Promise<void>> = {
+          "customer.subscription.deleted": async () => {},
+        };
+        export async function POST(req: Request) {
+          const event = await req.json();
+          await HANDLERS[event.type]?.(event);
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/stripe/hooks/route.ts": `
+        export async function POST(req: Request) {
+          const event = await req.json();
+          await handleRawEvent(event);
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    const unverifiedFiles = res.findings
+      .filter((f) => f.ruleId === "stripe/webhook-not-verified")
+      .map((f) => f.file)
+      .sort();
+    assert.deepEqual(unverifiedFiles, [
+      "app/api/billing/dispatch/route.ts",
+      "app/api/billing/events/route.ts",
+      "app/api/stripe-hook/route.ts",
+      "app/api/stripe/hooks/route.ts",
+    ]);
+    assert.ok(
+      res.findings.some(
+        (f) => f.file === "app/api/stripe-hook/route.ts" && f.ruleId === "stripe/fulfill-unpaid-order",
+      ),
+    );
+  });
+
+  it("still flags Stripe-importing webhooks using constants, Map, some, or indexOf", () => {
+    const res = scanVirtualRepo({
+      "app/api/billing/const-event/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        const DONE = "checkout.session.completed";
+        export async function POST(req: Request) {
+          const event = await req.json();
+          if (event.type === DONE) return Response.json({ ok: true, id: stripe.VERSION });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/billing/map-event/route.ts": `
+        import Stripe from "stripe";
+        const handlers = new Map([["checkout.session.completed", async () => {}]]);
+        export async function POST(req: Request) {
+          const event = await req.json();
+          await handlers.get(event.type)?.();
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/billing/some-event/route.ts": `
+        import Stripe from "stripe";
+        const EVENTS = ["invoice.paid", "checkout.session.completed"];
+        export async function POST(req: Request) {
+          const event = await req.json();
+          if (EVENTS.some((t) => t === event.type)) return Response.json({ ok: true });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/billing/indexof-event/route.ts": `
+        import Stripe from "stripe";
+        const EVENTS = ["invoice.paid"];
+        export async function POST(req: Request) {
+          const event = await req.json();
+          if (EVENTS.indexOf(event.type) !== -1) return Response.json({ ok: true });
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.filter((f) => f.ruleId === "stripe/webhook-not-verified").map((f) => f.file).sort(),
+      [
+        "app/api/billing/const-event/route.ts",
+        "app/api/billing/indexof-event/route.ts",
+        "app/api/billing/map-event/route.ts",
+        "app/api/billing/some-event/route.ts",
+      ],
+    );
+  });
+
+  it("does not flag non-Stripe webhooks, label maps, or webhook setup routes, and keeps billing rules active", () => {
+    const res = scanAllRules({
+      "app/api/webhooks/clerk/route.ts": `
+        export async function POST(req: Request) {
+          const event = await req.json();
+          if (event.type === "user.created") return Response.json({ ok: true });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/github-hook/route.ts": `
+        export async function POST(req: Request) {
+          const payload = await req.json();
+          if (payload.action === "opened") return Response.json({ ok: true });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/svix-hook/route.ts": `
+        export async function POST(req: Request) {
+          const payload = await req.json();
+          return Response.json({ type: payload.type });
+        }
+      `,
+      "app/api/supported-events/route.ts": `
+        // Documentation endpoint listing checkout.session.completed
+        export async function GET() {
+          return Response.json({ events: ["checkout.session.completed", "invoice.paid"] });
+        }
+      `,
+      "app/api/status-labels/route.ts": `
+        const LABELS: Record<string, string> = { "invoice.paid": "Paid", "invoice.payment_failed": "Failed" };
+        export async function POST(req: Request) {
+          const { status } = await req.json();
+          return Response.json({ label: LABELS[status] ?? "Unknown" });
+        }
+      `,
+      "app/api/admin/setup-endpoint/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        const LABELS = { "invoice.paid": "Paid" };
+        export async function POST(req: Request) {
+          const { url } = await req.json();
+          await stripe.webhookEndpoints.create({
+            url,
+            enabled_events: ["checkout.session.completed", "invoice.paid"],
+          });
+          return Response.json({ ok: true, labels: LABELS });
+        }
+      `,
+      "app/api/checkout-with-labels/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        const LABELS = { "checkout.session.completed": "Complete" };
+        export async function POST(req: Request) {
+          const body = await req.json();
+          const session = await stripe.checkout.sessions.create({
+            mode: "payment",
+            line_items: [{ price_data: { currency: "usd", unit_amount: body.amount, product_data: { name: "Test" } }, quantity: 1 }],
+            success_url: "https://app.test/success",
+          });
+          return Response.json({ url: session.url, labels: LABELS });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId })),
+      [{ file: "app/api/checkout-with-labels/route.ts", ruleId: "billing/price-from-client" }],
+    );
   });
 });
 

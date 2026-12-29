@@ -36,11 +36,143 @@ export function isStripeSdkCall(call: ts.CallExpression): boolean {
   );
 }
 
+const EQUALITY_OPS = new Set([
+  ts.SyntaxKind.EqualsEqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken,
+  ts.SyntaxKind.ExclamationEqualsToken,
+]);
+
+function hasPostRouteExport(sourceFile: ts.SourceFile): boolean {
+  if (findPostHandler(sourceFile) !== null) return true;
+  for (const stmt of sourceFile.statements) {
+    if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      if (stmt.exportClause.elements.some((el) => el.name.text === "POST")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isStripeWebhookEventLiteral(
+  node: ts.Node,
+): node is ts.StringLiteral | ts.NoSubstitutionTemplateLiteral {
+  return (
+    (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) &&
+    STRIPE_WEBHOOK_EVENTS.has(node.text)
+  );
+}
+
+function looksLikeHandlerValue(expr: ts.Expression): boolean {
+  if (
+    ts.isStringLiteral(expr) ||
+    ts.isNoSubstitutionTemplateLiteral(expr) ||
+    ts.isTemplateExpression(expr) ||
+    ts.isNumericLiteral(expr) ||
+    expr.kind === ts.SyntaxKind.TrueKeyword ||
+    expr.kind === ts.SyntaxKind.FalseKeyword ||
+    expr.kind === ts.SyntaxKind.NullKeyword ||
+    ts.isObjectLiteralExpression(expr) ||
+    ts.isArrayLiteralExpression(expr)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isInsideWebhookSetupOrLabel(lit: ts.StringLiteral): boolean {
+  if (
+    ts.isPropertyAssignment(lit.parent) &&
+    lit.parent.name === lit &&
+    !looksLikeHandlerValue(lit.parent.initializer)
+  ) {
+    return true;
+  }
+
+  let current: ts.Node | undefined = lit.parent;
+  while (current) {
+    if (
+      ts.isPropertyAssignment(current) &&
+      ts.isIdentifier(current.name) &&
+      current.name.text === "enabled_events"
+    ) {
+      return true;
+    }
+    if (ts.isCallExpression(current)) {
+      const name = getCalleeName(current);
+      if (name && name.includes("webhookEndpoints.")) {
+        return true;
+      }
+    }
+    current = current.parent;
+  }
+
+  return false;
+}
+
+// Match actual event dispatch rather than label maps, comments or webhook endpoint setup lists
+function branchesOnStripeWebhookEvent(sourceFile: ts.SourceFile): boolean {
+  const eventStringVars = new Set<string>();
+  const eventCollectionVars = new Set<string>();
+  for (const decl of findAll(sourceFile, ts.isVariableDeclaration)) {
+    if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+    if (isStripeWebhookEventLiteral(decl.initializer)) {
+      eventStringVars.add(decl.name.text);
+    } else if (findAll(decl.initializer, isStripeWebhookEventLiteral).length > 0) {
+      eventCollectionVars.add(decl.name.text);
+    }
+  }
+
+  const isEventRef = (node: ts.Node): boolean =>
+    isStripeWebhookEventLiteral(node) || (ts.isIdentifier(node) && eventStringVars.has(node.text));
+
+  for (const clause of findAll(sourceFile, ts.isCaseClause)) {
+    if (isEventRef(clause.expression)) return true;
+  }
+
+  for (const bin of findAll(sourceFile, ts.isBinaryExpression)) {
+    if (!EQUALITY_OPS.has(bin.operatorToken.kind)) continue;
+    if (isEventRef(bin.left) || isEventRef(bin.right)) {
+      return true;
+    }
+  }
+
+  for (const prop of findAll(sourceFile, ts.isPropertyAssignment)) {
+    if (
+      ts.isStringLiteral(prop.name) &&
+      STRIPE_WEBHOOK_EVENTS.has(prop.name.text) &&
+      looksLikeHandlerValue(prop.initializer)
+    ) {
+      return true;
+    }
+  }
+
+  for (const call of findAll(sourceFile, ts.isCallExpression)) {
+    const method = getCalleeMethodName(call);
+    if (method !== "includes" && method !== "has") continue;
+    if (call.arguments.some(isEventRef)) return true;
+    if (ts.isPropertyAccessExpression(call.expression)) {
+      const receiver = call.expression.expression;
+      if (
+        (ts.isIdentifier(receiver) && eventCollectionVars.has(receiver.text)) ||
+        findAll(receiver, isStripeWebhookEventLiteral).length > 0
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export function isStripeWebhookRoute(parsed: ParsedSourceFile): boolean {
   if (!isAppRouterRouteFile(parsed.file)) return false;
 
   const lowerPath = parsed.file.toLowerCase();
-  if (lowerPath.includes("stripe") && lowerPath.includes("webhook")) {
+  const hasHookPath =
+    lowerPath.includes("webhook") || /(?:^|[^a-z])hooks?(?:$|[^a-z])/.test(lowerPath);
+  if (lowerPath.includes("stripe") && hasHookPath) {
     return true;
   }
 
@@ -50,10 +182,18 @@ export function isStripeWebhookRoute(parsed: ParsedSourceFile): boolean {
     parsed.text.includes("constructEvent") ||
     /from\s+["']stripe["']/.test(parsed.text);
 
-  if (!mentionsStripe) return false;
+  if (mentionsStripe) {
+    const strings = findAll(parsed.sourceFile, ts.isStringLiteral);
+    if (
+      strings.some(
+        (lit) => STRIPE_WEBHOOK_EVENTS.has(lit.text) && !isInsideWebhookSetupOrLabel(lit),
+      )
+    ) {
+      return true;
+    }
+  }
 
-  const strings = findAll(parsed.sourceFile, ts.isStringLiteral);
-  return strings.some((lit) => STRIPE_WEBHOOK_EVENTS.has(lit.text));
+  return hasPostRouteExport(parsed.sourceFile) && branchesOnStripeWebhookEvent(parsed.sourceFile);
 }
 
 export function findConstructEventCalls(root: ts.Node): ts.CallExpression[] {
