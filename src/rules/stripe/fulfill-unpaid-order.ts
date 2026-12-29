@@ -3,6 +3,7 @@ import {
   createProjectIndex,
   findAll,
   getCalleeMethodName,
+  getCalleeName,
   getCalledUnits,
   getStringLiteral,
   makeFinding,
@@ -11,9 +12,10 @@ import {
 } from "../../core/ast.js";
 import type { ParsedSourceFile, RuleImplementation } from "../../core/runner.js";
 import type { Finding } from "../../core/types.js";
+import { findObjectPropertyAssignments, unwrapExpr } from "../billing/helpers.js";
 import {
   checksPaymentStatusGating,
-  hasStripeSessionRetrieve,
+  isStripeSdkCall,
   isStripeWebhookRoute,
   looksLikeBillingWrite,
   statementAlwaysExits,
@@ -126,17 +128,171 @@ function calledSameFileChecksPaymentStatus(
   return false;
 }
 
+const DB_MUTATION_METHODS = new Set([
+  "insert",
+  "update",
+  "upsert",
+  "create",
+  "set",
+  "query",
+  "execute",
+]);
+
+function collectSameFileCalledDecls(branch: CompletedBranch, sourceFile: ts.SourceFile): ts.Node[] {
+  const calledNames = new Set(
+    findAll(branch.scopeNode, ts.isCallExpression)
+      .filter((c) => branch.afterPos === undefined || c.getStart() >= branch.afterPos)
+      .map((call) => getCalleeMethodName(call))
+      .filter((name): name is string => Boolean(name)),
+  );
+  if (calledNames.size === 0) return [];
+
+  const nodes: ts.Node[] = [];
+  for (const fn of findAll(sourceFile, ts.isFunctionDeclaration)) {
+    if (fn.name && calledNames.has(fn.name.text)) nodes.push(fn);
+  }
+  for (const decl of findAll(sourceFile, ts.isVariableDeclaration)) {
+    if (ts.isIdentifier(decl.name) && calledNames.has(decl.name.text) && decl.initializer) {
+      nodes.push(decl.initializer);
+    }
+  }
+  return nodes;
+}
+
+function collectRetrievedSubscriptionVars(nodes: ts.Node[]): { hasRetrieve: boolean; vars: Set<string> } {
+  let hasRetrieve = false;
+  const vars = new Set<string>();
+
+  for (const node of nodes) {
+    for (const call of findAll(node, ts.isCallExpression)) {
+      const name = getCalleeName(call);
+      if (!name || !name.endsWith("subscriptions.retrieve")) continue;
+      hasRetrieve = true;
+
+      let current: ts.Node = call;
+      while (
+        current.parent &&
+        (ts.isAwaitExpression(current.parent) ||
+          ts.isParenthesizedExpression(current.parent) ||
+          ts.isAsExpression(current.parent) ||
+          ts.isNonNullExpression(current.parent))
+      ) {
+        current = current.parent;
+      }
+
+      if (current.parent && ts.isVariableDeclaration(current.parent)) {
+        if (ts.isIdentifier(current.parent.name)) {
+          vars.add(current.parent.name.text);
+        }
+      }
+    }
+  }
+
+  // Also include helper function parameters when a retrieved subscription variable is passed into them.
+  if (vars.size > 0) {
+    for (const node of nodes) {
+      if (
+        (ts.isFunctionDeclaration(node) ||
+          ts.isArrowFunction(node) ||
+          ts.isFunctionExpression(node)) &&
+        node.parameters.length > 0
+      ) {
+        for (const param of node.parameters) {
+          if (ts.isIdentifier(param.name) && /sub/i.test(param.name.text)) {
+            vars.add(param.name.text);
+          }
+        }
+      }
+    }
+  }
+
+  return { hasRetrieve, vars };
+}
+
+function referencesSubStatus(expr: ts.Expression, subVars: Set<string>): boolean {
+  for (const access of findAll(expr, ts.isPropertyAccessExpression)) {
+    if (access.name.text !== "status") continue;
+    const base = unwrapExpr(access.expression);
+    if (ts.isIdentifier(base) && subVars.has(base.text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function persistsRetrievedSubStatus(nodes: ts.Node[], subVars: Set<string>): boolean {
+  if (subVars.size === 0) return false;
+
+  for (const node of nodes) {
+    const statusPayloadVars = new Set<string>();
+    for (const decl of findAll(node, ts.isVariableDeclaration)) {
+      if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+      const props = findObjectPropertyAssignments(decl.initializer);
+      if (props.some((p) => referencesSubStatus(p.value, subVars))) {
+        statusPayloadVars.add(decl.name.text);
+      }
+    }
+
+    for (const call of findAll(node, ts.isCallExpression)) {
+      if (isStripeSdkCall(call)) continue;
+      const method = getCalleeMethodName(call);
+      if (!method || !DB_MUTATION_METHODS.has(method)) continue;
+
+      const props = findObjectPropertyAssignments(call);
+      if (props.some((p) => referencesSubStatus(p.value, subVars))) {
+        return true;
+      }
+
+      if (statusPayloadVars.size > 0) {
+        for (const arg of call.arguments) {
+          const u = unwrapExpr(arg);
+          if (ts.isIdentifier(u) && statusPayloadVars.has(u.text)) {
+            return true;
+          }
+          if (
+            findAll(u, ts.isIdentifier).some(
+              (id) =>
+                statusPayloadVars.has(id.text) &&
+                !(ts.isPropertyAccessExpression(id.parent) && id.parent.name === id),
+            )
+          ) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function hasCreditGrantInNodes(nodes: ts.Node[]): boolean {
+  return nodes.some((node) => {
+    const text = node.getText();
+    return /\bcredits\s*:\s*\{[^}]*\bincrement\b|\baddCredits\s*\(|\brpc\s*\(\s*["'][^"']*credit/i.test(
+      text,
+    );
+  });
+}
+
 function syncsSubscriptionStatusFromStripe(
   branch: CompletedBranch,
   helperUnits: SymbolUnit[],
+  sourceFile: ts.SourceFile,
 ): boolean {
   const branchText = branch.scopeNode.getText();
-  const isSubscriptionModeOnly = /\.mode\s*===\s*["']subscription["']/.test(branchText);
-  if (!isSubscriptionModeOnly) return false;
+  const isSubscriptionBranch =
+    /\.mode\s*===\s*["']subscription["']/.test(branchText) || /\.subscription\b/.test(branchText);
+  if (!isSubscriptionBranch) return false;
 
-  return helperUnits.some(
-    (h) => hasStripeSessionRetrieve(h.node) && /\bsubscription\.status\b/.test(h.node.getText()),
-  );
+  const sameFileNodes = collectSameFileCalledDecls(branch, sourceFile);
+  const allNodes = [branch.scopeNode, ...helperUnits.map((h) => h.node), ...sameFileNodes];
+  if (hasCreditGrantInNodes(allNodes)) return false;
+
+  const { hasRetrieve, vars } = collectRetrievedSubscriptionVars(allNodes);
+  if (!hasRetrieve) return false;
+
+  return persistsRetrievedSubStatus(allNodes, vars);
 }
 
 export const fulfillUnpaidOrderRule: RuleImplementation = {
@@ -178,7 +334,11 @@ export const fulfillUnpaidOrderRule: RuleImplementation = {
           const checkedInHelper = branchHelpers.some((h) =>
             checksPaymentStatusGating(h.node, undefined, h.file.sourceFile),
           );
-          const syncsSubStatus = syncsSubscriptionStatusFromStripe(branch, branchHelpers);
+          const syncsSubStatus = syncsSubscriptionStatusFromStripe(
+            branch,
+            branchHelpers,
+            unit.file.sourceFile,
+          );
           if (checkedHere || checkedInSameFile || checkedInHelper || syncsSubStatus) continue;
 
           findings.push(makeFinding(this.id, unit.file, branch.anchor));

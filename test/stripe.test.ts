@@ -540,6 +540,108 @@ describe("Rule 5: stripe/fulfill-unpaid-order", () => {
     assert.equal(res.findings.length, 0);
   });
 
+  it("exempts same-file subscription status sync helpers (inline retrieve and renamed sub var)", () => {
+    const res = scanVirtualRepo({
+      "app/api/webhooks/stripe-inline/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          switch (event.type) {
+            case "checkout.session.completed": {
+              const session = event.data.object as any;
+              if (session.mode === "subscription" && session.subscription) {
+                const subscription = await stripe.subscriptions.retrieve(session.subscription);
+                await upsertSubscription(subscription);
+              }
+              break;
+            }
+          }
+          return Response.json({ ok: true });
+        }
+        async function upsertSubscription(subscription: any) {
+          const data = { stripe_subscription_id: subscription.id, status: subscription.status };
+          await supabase.from("subscriptions").upsert(data, { onConflict: "stripe_subscription_id" });
+        }
+      `,
+      "app/api/webhooks/stripe-helper/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          if (event.type === "checkout.session.completed") {
+            const session = event.data.object as any;
+            if (!session.subscription) return Response.json({ error: "missing" }, { status: 400 });
+            await createSubscription(session.subscription);
+          }
+          return Response.json({ ok: true });
+        }
+        async function createSubscription(subscriptionId: string) {
+          const stripeSubscription = await stripe.subscriptions.retrieve(subscriptionId);
+          await supabase.from("subscriptions").upsert({
+            stripe_subscription_id: stripeSubscription.id,
+            status: stripeSubscription.status,
+          });
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0, JSON.stringify(res.findings, null, 2));
+  });
+
+  it("still flags subscription retrieve when status is not persisted or only logged", () => {
+    const res = scanVirtualRepo({
+      "app/api/webhooks/stripe-no-status/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          if (event.type === "checkout.session.completed") {
+            const session = event.data.object as any;
+            const subscription = await stripe.subscriptions.retrieve(session.subscription);
+            await prisma.user.update({
+              where: { id: session.metadata.userId },
+              data: { stripeSubscriptionId: subscription.id, stripeCurrentPeriodEnd: new Date() },
+            });
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/webhooks/stripe-log-only/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          if (event.type === "checkout.session.completed") {
+            const session = event.data.object as any;
+            const subscription = await stripe.subscriptions.retrieve(session.subscription);
+            console.log(subscription.status);
+            await prisma.user.update({ where: { id: session.metadata.userId }, data: { plan: "pro" } });
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.filter((f) => f.ruleId === "stripe/fulfill-unpaid-order").map((f) => f.file).sort(),
+      [
+        "app/api/webhooks/stripe-log-only/route.ts",
+        "app/api/webhooks/stripe-no-status/route.ts",
+      ],
+    );
+  });
+
   it("passes when payment_status is checked inside a same-file fulfill helper", () => {
     const res = scanVirtualRepo({
       "app/api/webhooks/stripe/route.ts": `
