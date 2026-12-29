@@ -214,7 +214,11 @@ const RESULT_AUTH_METHODS = new Set([
 const KNOWN_AUTH_WRAPPERS_RE =
   /^(withAuth|withApiAuth|withAdmin|withUser|withSession|requireAuth|authActionClient)$/i;
 
-const UNKNOWN_AUTH_HINT_RE = /(auth|session|guard|protect|verify|ensureUser|checkUser)/i;
+const UNKNOWN_AUTH_HINT_RE =
+  /(auth|session|guard|protect|verify|ensureUser|checkUser|\brequire(?:Member|Account|Viewer)\b)/i;
+
+// Narrow getter names that only count as auth hints when the caller guards their return value.
+const GUARDED_CURRENT_AUTH_HINT_RE = /^getCurrent(User|Member|Account|Viewer)$/i;
 
 function extractBoundIdentifiers(nameNode: ts.BindingName): string[] {
   const names: string[] = [];
@@ -721,6 +725,22 @@ export function checkAuthStatus(
   if (!hasUnknownWrapperOrHint) {
     for (const name of calledNames) {
       if (UNKNOWN_AUTH_HINT_RE.test(name) && name !== "getSession") {
+        hasUnknownWrapperOrHint = true;
+        break;
+      }
+    }
+  }
+
+  if (!hasUnknownWrapperOrHint) {
+    for (const call of findAll(root, ts.isCallExpression)) {
+      const method = getCalleeMethodName(call);
+      if (!method || !GUARDED_CURRENT_AUTH_HINT_RE.test(method)) continue;
+      if (isCallDirectlyInsideExitingIf(call)) {
+        hasUnknownWrapperOrHint = true;
+        break;
+      }
+      const { vars } = getAssignedAuthVars(call);
+      if (vars.length > 0 && hasGuardOnAuthVars(root, vars)) {
         hasUnknownWrapperOrHint = true;
         break;
       }

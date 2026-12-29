@@ -225,3 +225,124 @@ describe("Fix 2: custom login wrappers downgrade to medium without hiding critic
     assert.match(res.findings[0]?.note ?? "", /getSession\(\)/);
   });
 });
+
+describe("Fix 3: custom auth helpers like getCurrentMember() downgrade to medium when guarded", () => {
+  it("downgrades guarded getCurrentMember() and requireMember() to medium", () => {
+    const res = scanAll({
+      "lib/member-auth.ts": `
+        import { cookies } from "next/headers";
+        export async function getCurrentMember() {
+          const token = (await cookies()).get("session_id")?.value;
+          if (!token) return null;
+          return prisma.member.findFirst({ where: { sessionToken: token } });
+        }
+      `,
+      "app/api/generate/route.ts": `
+        import { getCurrentMember } from "@/lib/member-auth";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          const member = await getCurrentMember();
+          if (!member) return Response.json({ error: "unauthorized" }, { status: 401 });
+          const result = await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] });
+          return Response.json(result);
+        }
+      `,
+      "app/api/require-member/route.ts": `
+        import { requireMember } from "@/lib/ext-member";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          await requireMember();
+          const result = await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] });
+          return Response.json(result);
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId, severity: f.severity })).sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/generate/route.ts", ruleId: "api/paid-route-no-auth", severity: "medium" },
+        { file: "app/api/require-member/route.ts", ruleId: "api/paid-route-no-auth", severity: "medium" },
+      ],
+    );
+  });
+
+  it("keeps unguarded getCurrentMember(), non-auth helpers, and bare Supabase getSession() critical", () => {
+    const res = scanAll({
+      "app/api/unguarded/route.ts": `
+        import { getCurrentMember } from "@/lib/ext-member";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          await getCurrentMember();
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/profile-lookup/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          const body = await req.json();
+          const profile = await getMemberProfile(body.id);
+          if (!profile) return Response.json({ error: "missing" }, { status: 404 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/plan-lookup/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const plan = await getCurrentPlan();
+          if (!plan) return Response.json({ error: "missing" }, { status: 404 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/require-member-id/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          const body = await req.json();
+          const id = requireMemberId(body);
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [{ role: "user", content: id }] }));
+        }
+      `,
+      "app/api/require-account-name/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          const body = await req.json();
+          const name = requireAccountName(body.name);
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [{ role: "user", content: name }] }));
+        }
+      `,
+      "lib/bad-member-auth.ts": `
+        export async function getCurrentMember() {
+          const { data: { session } } = await supabase.auth.getSession();
+          return session?.user ?? null;
+        }
+      `,
+      "app/api/supa-member/route.ts": `
+        import { getCurrentMember } from "@/lib/bad-member-auth";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const member = await getCurrentMember();
+          if (!member) return Response.json({ error: "unauthorized" }, { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId, severity: f.severity })).sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/plan-lookup/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/profile-lookup/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/require-account-name/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/require-member-id/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/supa-member/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/unguarded/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+      ],
+    );
+  });
+});
