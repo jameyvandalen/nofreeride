@@ -295,11 +295,77 @@ function syncsSubscriptionStatusFromStripe(
   return persistsRetrievedSubStatus(allNodes, vars);
 }
 
+const CARD_ONLY_NOTE =
+  'Severity lowered to medium because every detected checkout.sessions.create call restricts payment_method_types to ["card"]. Enabling delayed payment methods (such as ACH or SEPA) makes this exploitable.';
+
+function resolveCheckoutOptionsObject(
+  arg: ts.Expression | undefined,
+  sourceFile: ts.SourceFile,
+): ts.ObjectLiteralExpression | null {
+  if (!arg) return null;
+  const u = unwrapExpr(arg);
+  if (ts.isObjectLiteralExpression(u)) return u;
+  if (ts.isIdentifier(u)) {
+    const matches = findAll(sourceFile, ts.isVariableDeclaration).filter(
+      (d) => ts.isIdentifier(d.name) && d.name.text === u.text && d.initializer !== undefined,
+    );
+    // Any use besides the declaration and this call could change the options.
+    const uses = findAll(sourceFile, ts.isIdentifier).filter((id) => id.text === u.text);
+    if (matches.length === 1 && uses.length === 2) {
+      const init = unwrapExpr(matches[0]!.initializer!);
+      if (ts.isObjectLiteralExpression(init)) return init;
+    }
+  }
+  return null;
+}
+
+// Return true only when at least one checkout.sessions.create exists and every detected one explicitly restricts payment_method_types to ["card"].
+function allCheckoutsAreCardOnly(files: ParsedSourceFile[]): boolean {
+  let checkoutCount = 0;
+
+  for (const parsed of files) {
+    for (const call of findAll(parsed.sourceFile, ts.isCallExpression)) {
+      const name = getCalleeName(call);
+      if (name?.endsWith("paymentLinks.create")) return false;
+      if (!name || !name.endsWith("checkout.sessions.create")) continue;
+      checkoutCount += 1;
+
+      const opts = resolveCheckoutOptionsObject(call.arguments[0], parsed.sourceFile);
+      if (!opts) return false;
+      if (opts.properties.some(ts.isSpreadAssignment)) return false;
+
+      let paymentMethodTypesExpr: ts.Expression | null = null;
+      for (const prop of opts.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const propName = ts.isIdentifier(prop.name)
+          ? prop.name.text
+          : ts.isStringLiteral(prop.name)
+            ? prop.name.text
+            : null;
+        if (propName === "automatic_payment_methods") return false;
+        if (propName === "payment_method_types") {
+          paymentMethodTypesExpr = prop.initializer;
+        }
+      }
+
+      if (!paymentMethodTypesExpr) return false;
+      const arr = unwrapExpr(paymentMethodTypesExpr);
+      if (!ts.isArrayLiteralExpression(arr) || arr.elements.length !== 1) return false;
+      const onlyEl = arr.elements[0]!;
+      if (ts.isSpreadElement(onlyEl)) return false;
+      if (getStringLiteral(unwrapExpr(onlyEl)) !== "card") return false;
+    }
+  }
+
+  return checkoutCount > 0;
+}
+
 export const fulfillUnpaidOrderRule: RuleImplementation = {
   id: "stripe/fulfill-unpaid-order",
   run(files: ParsedSourceFile[], project?: ProjectIndex): Finding[] {
     const idx = project ?? createProjectIndex(files);
     const findings: Finding[] = [];
+    const cardOnly = allCheckoutsAreCardOnly(files);
 
     for (const parsed of files) {
       if (!isStripeWebhookRoute(parsed)) continue;
@@ -341,7 +407,11 @@ export const fulfillUnpaidOrderRule: RuleImplementation = {
           );
           if (checkedHere || checkedInSameFile || checkedInHelper || syncsSubStatus) continue;
 
-          findings.push(makeFinding(this.id, unit.file, branch.anchor));
+          findings.push(
+            cardOnly
+              ? makeFinding(this.id, unit.file, branch.anchor, CARD_ONLY_NOTE, "medium")
+              : makeFinding(this.id, unit.file, branch.anchor),
+          );
         }
       }
     }

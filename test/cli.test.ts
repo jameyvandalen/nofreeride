@@ -261,6 +261,7 @@ describe("reporter summary line and severity sorting", () => {
       handlersChecked: 4,
       rulesExecuted: 14,
       skippedFiles: [],
+      parsedWithErrors: [],
       checked: [],
       notChecked: [],
     },
@@ -371,5 +372,57 @@ describe("reporter summary line and severity sorting", () => {
 
     assert.match(formatTerminal(single), /Found 1 issue: 1 high/);
     assert.match(formatMarkdown(single), /Found 1 issue: 1 high/);
+  });
+});
+
+describe("parse diagnostics reporting (parsedWithErrors)", () => {
+  it("reports files with syntax errors or merge conflict markers while still running rules on recovered AST", () => {
+    const res = scanVirtualAll({
+      "app/api/broken/route.ts": `
+        export async function POST(req: Request) {
+          const x = ;
+          return Response.json({ ok: true });
+        }
+      `,
+      "components/Conflict.tsx": `
+        "use client";
+        const key = process.env.NEXT_PUBLIC_OPENAI_API_KEY;
+        <<<<<<< HEAD
+        export const label = "a";
+        =======
+        export const label = "b";
+        >>>>>>> main
+      `,
+      "lib/clean.ts": `export const ok: number = 1;\n`,
+    });
+
+    assert.deepEqual(
+      res.coverage.parsedWithErrors.map((f) => f.file).sort(),
+      ["app/api/broken/route.ts", "components/Conflict.tsx"],
+    );
+    assert.ok(res.warnings.some((w) => /2 file\(s\) parsed with syntax errors/.test(w)));
+    // Rules still run on recovered AST so the NEXT_PUBLIC_ secret is still caught.
+    assert.ok(res.findings.some((f) => f.ruleId === "keys/secret-exposed-to-client"));
+
+    const term = formatTerminal(res);
+    assert.match(term, /Parsed with errors \(2 file\(s\)\):/);
+    assert.match(term, /app\/api\/broken\/route\.ts/);
+    assert.match(term, /components\/Conflict\.tsx/);
+
+    const md = formatMarkdown(res);
+    assert.match(md, /## Parsed with Errors/);
+    assert.match(md, /components\/Conflict\.tsx/);
+
+    const parsedJson = JSON.parse(formatJson(res)) as ScanResult;
+    assert.equal(parsedJson.coverage.parsedWithErrors.length, 2);
+  });
+
+  it("reports 0 parsedWithErrors for valid TypeScript and JSX files", () => {
+    const res = scanVirtualAll({
+      "app/page.js": `export default function Page() { return <div className="x">Hi</div>; }\n`,
+      "lib/ok.ts": `export const value: string = "ok";\n`,
+    });
+    assert.equal(res.coverage.parsedWithErrors.length, 0);
+    assert.equal(res.warnings.length, 0);
   });
 });

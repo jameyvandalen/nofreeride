@@ -228,6 +228,139 @@ describe("Rule 11: api/paid-route-no-auth", () => {
       ],
     );
   });
+
+  it("flags unauthenticated routes calling a paid SDK through a same-file helper (including aliased generateText wrapper)", () => {
+    const res = scanVirtualRepo({
+      "app/api/helper-openai/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        async function callModel(prompt: string) {
+          return openai.chat.completions.create({
+            model: "gpt-4o-mini",
+            messages: [{ role: "user", content: prompt }],
+          });
+        }
+        export async function POST(req: Request) {
+          const { prompt } = await req.json();
+          return Response.json(await callModel(prompt));
+        }
+      `,
+      "app/api/helper-alias-ai/route.ts": `
+        import { openai } from "@ai-sdk/openai";
+        import { generateText as realGenerateText } from "ai";
+        async function generateText(prompt: string) {
+          return realGenerateText({ model: openai("gpt-4o-mini"), prompt });
+        }
+        export async function POST(req: Request) {
+          const { prompt } = await req.json();
+          return Response.json(await generateText(prompt));
+        }
+      `,
+      "app/api/helper-send-dynamic-to/route.ts": `
+        import { Resend } from "resend";
+        const resend = new Resend(process.env.RESEND_API_KEY);
+        async function send(to: string, text: string) {
+          return resend.emails.send({ from: "site@app.test", to, subject: "Notice", text });
+        }
+        export async function POST(req: Request) {
+          const body = await req.json();
+          await send(body.to, body.message);
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId })).sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/helper-alias-ai/route.ts", ruleId: "api/paid-route-no-auth" },
+        { file: "app/api/helper-openai/route.ts", ruleId: "api/paid-route-no-auth" },
+        { file: "app/api/helper-send-dynamic-to/route.ts", ruleId: "api/paid-route-no-auth" },
+      ],
+    );
+  });
+
+  it("allows same-file paid helpers when auth is checked in the route or helper, and ignores non-paid local generateText/embed or fixed-recipient contact helpers", () => {
+    const res = scanVirtualRepo({
+      "app/api/helper-auth-in-helper/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        async function callAuthed(prompt: string) {
+          const { data: { user } } = await supabase.auth.getUser();
+          if (!user) throw new Error("unauthorized");
+          return openai.chat.completions.create({
+            model: "gpt-4o-mini",
+            messages: [{ role: "user", content: prompt }],
+          });
+        }
+        export async function POST(req: Request) {
+          const { prompt } = await req.json();
+          return Response.json(await callAuthed(prompt));
+        }
+      `,
+      "app/api/helper-auth-in-route/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        async function callModel(prompt: string) {
+          return openai.chat.completions.create({
+            model: "gpt-4o-mini",
+            messages: [{ role: "user", content: prompt }],
+          });
+        }
+        export async function POST(req: Request) {
+          const { data: { user } } = await supabase.auth.getUser();
+          if (!user) return Response.json({ error: "unauth" }, { status: 401 });
+          const { prompt } = await req.json();
+          return Response.json(await callModel(prompt));
+        }
+      `,
+      "app/api/local-names/route.ts": `
+        import { openai } from "@ai-sdk/openai";
+        import { tool } from "ai";
+        function generateText(x: string) { return x.toUpperCase() + String(Boolean(openai && tool)); }
+        function embed(url: string) { return \`<iframe src="\${url}"></iframe>\`; }
+        export async function POST(req: Request) {
+          const { prompt, url } = await req.json();
+          return Response.json({ text: generateText(prompt), html: embed(url) });
+        }
+      `,
+      "app/api/contact-helper/route.ts": `
+        import { Resend } from "resend";
+        const resend = new Resend(process.env.RESEND_API_KEY);
+        async function notifyTeam(message: string) {
+          return resend.emails.send({
+            from: "site@app.test",
+            to: "support@app.test",
+            subject: "Contact",
+            text: message,
+          });
+        }
+        export async function POST(req: Request) {
+          const { message } = await req.json();
+          await notifyTeam(message);
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/contact-helper-param/route.ts": `
+        import { Resend } from "resend";
+        const resend = new Resend(process.env.RESEND_API_KEY);
+        async function send(to: string, text: string) {
+          return resend.emails.send({
+            from: "site@app.test",
+            to,
+            subject: "Contact",
+            text,
+          });
+        }
+        export async function POST(req: Request) {
+          const { message } = await req.json();
+          await send("team@x.co", message);
+          await send(process.env.CONTACT_EMAIL!, message);
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0, JSON.stringify(res.findings, null, 2));
+  });
 });
 
 describe("Rule 12: api/client-chosen-model", () => {

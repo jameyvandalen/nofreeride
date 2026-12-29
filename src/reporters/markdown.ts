@@ -72,6 +72,14 @@ export function formatMarkdown(result: ScanResult): string {
     }
   }
 
+  if (result.coverage.parsedWithErrors.length > 0) {
+    lines.push("");
+    lines.push("## Parsed with Errors");
+    for (const s of result.coverage.parsedWithErrors) {
+      lines.push(`- \`${s.file}\`: ${s.reason}`);
+    }
+  }
+
   lines.push("");
   lines.push(
     "> Tip: Enable hard spend limits where supported (for example, OpenAI supports org/project hard limits; brief propagation delay applies) and keep prepaid/low auto-reload caps on other paid APIs.",

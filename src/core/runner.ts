@@ -162,6 +162,7 @@ export function scanProject(targetDir: string, rules: RuleImplementation[] = [])
   const filePaths = collectSourceFiles(targetDir, stack.hasPackageJson, rootIsNext);
   const parsedFiles: ParsedSourceFile[] = [];
   const skippedFiles: SkippedFile[] = [];
+  const parsedWithErrors: SkippedFile[] = [];
   const suppressionsByFile = new Map<string, ParsedSuppressions>();
 
   for (const absolutePath of filePaths) {
@@ -175,6 +176,19 @@ export function scanProject(targetDir: string, rules: RuleImplementation[] = [])
         true,
         toScriptKind(absolutePath),
       );
+      const parseDiagnostics = (
+        sourceFile as ts.SourceFile & { parseDiagnostics?: ts.DiagnosticWithLocation[] }
+      ).parseDiagnostics;
+      if (parseDiagnostics && parseDiagnostics.length > 0) {
+        const first = parseDiagnostics[0]!;
+        const msg = ts.flattenDiagnosticMessageText(first.messageText, " ");
+        const loc =
+          first.start !== undefined
+            ? ` (line ${sourceFile.getLineAndCharacterOfPosition(first.start).line + 1})`
+            : "";
+        const extra = parseDiagnostics.length > 1 ? ` (+${parseDiagnostics.length - 1} more)` : "";
+        parsedWithErrors.push({ file: relPath, reason: `${msg}${loc}${extra}` });
+      }
       parsedFiles.push({ file: relPath, text, sourceFile });
       suppressionsByFile.set(relPath, parseSuppressions(text));
     } catch (err) {
@@ -249,6 +263,11 @@ export function scanProject(targetDir: string, rules: RuleImplementation[] = [])
       "Next.js was detected, but 0 App Router handlers or Server Actions were checked (Pages Router is not scanned in v1).",
     );
   }
+  if (parsedWithErrors.length > 0) {
+    warnings.push(
+      `${parsedWithErrors.length} file(s) parsed with syntax errors; findings in those files may be incomplete.`,
+    );
+  }
 
   return {
     targetDir,
@@ -262,6 +281,7 @@ export function scanProject(targetDir: string, rules: RuleImplementation[] = [])
       handlersChecked,
       rulesExecuted: rules.length,
       skippedFiles,
+      parsedWithErrors,
       checked: [
         `${parsedFiles.length} JS/TS source file(s) parsed locally`,
         `${handlersChecked} App Router handler(s) / Server Action(s) checked`,

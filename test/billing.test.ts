@@ -195,6 +195,121 @@ describe("Rule 7: billing/price-from-client", () => {
     });
     assert.equal(res.findings.length, 0);
   });
+
+  it("flags Server Action amounts parsed via Zod + Object.fromEntries(formData) or formData.get", () => {
+    const res = scanVirtualRepo({
+      "app/actions/from-entries.ts": `
+        "use server";
+        import Stripe from "stripe";
+        import { z } from "zod";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        const Schema = z.object({ amount: z.coerce.number() });
+        export async function checkout(formData: FormData) {
+          const { amount } = Schema.parse(Object.fromEntries(formData));
+          await stripe.checkout.sessions.create({
+            mode: "payment",
+            line_items: [{ price_data: { currency: "usd", unit_amount: amount * 100, product_data: { name: "Credits" } }, quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+        }
+      `,
+      "app/actions/form-object.ts": `
+        "use server";
+        import Stripe from "stripe";
+        import { z } from "zod";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        const Schema = z.object({ amount: z.coerce.number() });
+        export async function checkout(formData: FormData) {
+          const data = Schema.parse({ amount: formData.get("amount") });
+          await stripe.checkout.sessions.create({
+            mode: "payment",
+            line_items: [{ price_data: { currency: "usd", unit_amount: data.amount * 100, product_data: { name: "Credits" } }, quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId })).sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/actions/form-object.ts", ruleId: "billing/price-from-client" },
+        { file: "app/actions/from-entries.ts", ruleId: "billing/price-from-client" },
+      ],
+    );
+  });
+
+  it("allows Server Action Zod + FormData when parsed planId is used for a server-side lookup or amount is hardcoded", () => {
+    const res = scanVirtualRepo({
+      "app/actions/safe-plan.ts": `
+        "use server";
+        import Stripe from "stripe";
+        import { z } from "zod";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        const PLANS: Record<string, { unitAmount: number }> = { pro: { unitAmount: 2900 } };
+        const Schema = z.object({ planId: z.string() });
+        export async function checkout(formData: FormData) {
+          const { planId } = Schema.parse(Object.fromEntries(formData));
+          const plan = PLANS[planId];
+          if (!plan) throw new Error("bad plan");
+          await stripe.checkout.sessions.create({
+            mode: "payment",
+            line_items: [{ price_data: { currency: "usd", unit_amount: plan.unitAmount, product_data: { name: "Pro" } }, quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+        }
+        export async function checkoutMixed(formData: FormData) {
+          const { amount } = Schema.parse({ amount: 500, planId: formData.get("planId") });
+          await stripe.checkout.sessions.create({
+            mode: "payment",
+            line_items: [{ price_data: { currency: "usd", unit_amount: amount, product_data: { name: "Fixed" } }, quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+        }
+        export async function checkoutServerTotal(formData: FormData) {
+          const plan = PLANS["pro"]!;
+          const data = Schema.parse({ planId: formData.get("planId"), total: plan.unitAmount });
+          await stripe.checkout.sessions.create({
+            mode: "payment",
+            line_items: [{ price_data: { currency: "usd", unit_amount: data.total, product_data: { name: "Pro" } }, quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+        }
+        export async function portalWithServerOverride(body: { planId: string; customerId?: string }) {
+          const session = { user: { customerId: "cus_server" } };
+          const { customerId } = Schema.parse({ ...body, customerId: session.user.customerId });
+          await stripe.billingPortal.sessions.create({
+            customer: customerId,
+            return_url: "https://app.test/billing",
+          });
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0);
+  });
+
+  it("still flags client spread after a server override in Schema.parse", () => {
+    const res = scanVirtualRepo({
+      "app/actions/bad-spread.ts": `
+        "use server";
+        import Stripe from "stripe";
+        import { z } from "zod";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        const Schema = z.object({ customerId: z.string() });
+        export async function portal(body: { customerId: string }) {
+          const session = { user: { customerId: "cus_server" } };
+          const { customerId } = Schema.parse({ customerId: session.user.customerId, ...body });
+          await stripe.billingPortal.sessions.create({
+            customer: customerId,
+            return_url: "https://app.test/billing",
+          });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => f.ruleId),
+      ["billing/client-supplied-id"],
+    );
+  });
 });
 
 describe("Rule 8: billing/client-supplied-id", () => {

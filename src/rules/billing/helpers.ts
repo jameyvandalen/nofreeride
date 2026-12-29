@@ -314,23 +314,124 @@ function isFormOrSearchParamsGet(
   return getStringLiteral(call.arguments[0]);
 }
 
-function isSchemaParseOfClient(
+function isObjectFromEntriesOfClient(
   call: ts.CallExpression,
   rootObjects: Set<string>,
+  formDataVars: Set<string>,
   reqParamName: string | null,
-): { isParse: boolean; isSafeParse: boolean } {
+): boolean {
+  if (getCalleeName(call) !== "Object.fromEntries") return false;
+  const arg = call.arguments[0];
+  if (!arg) return false;
+  const unwrapped = unwrapExpr(arg);
+  if (ts.isIdentifier(unwrapped)) {
+    return rootObjects.has(unwrapped.text) || formDataVars.has(unwrapped.text);
+  }
+  if (ts.isCallExpression(unwrapped)) {
+    if (isRequestMethodCall(unwrapped, reqParamName, ["formData"])) return true;
+    if (
+      getCalleeMethodName(unwrapped) === "entries" &&
+      ts.isPropertyAccessExpression(unwrapped.expression)
+    ) {
+      const recv = unwrapExpr(unwrapped.expression.expression);
+      if (ts.isIdentifier(recv) && (rootObjects.has(recv.text) || formDataVars.has(recv.text))) {
+        return true;
+      }
+      if (recv.getText().includes("searchParams")) return true;
+    }
+  }
+  return unwrapped.getText().includes("searchParams");
+}
+
+
+function getClientTaintedObjectLiteralKeys(
+  obj: ts.ObjectLiteralExpression,
+  inputs: ClientInputs,
+): { taintedKeys: Set<string>; untaintedKeys: Set<string> } {
+  const taintedKeys = new Set<string>();
+  const untaintedKeys = new Set<string>();
+
+  for (const prop of obj.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      if (getRootObjectName(prop.expression, inputs) || getClientFieldName(prop.expression, inputs)) {
+        taintedKeys.add("*");
+        untaintedKeys.clear();
+      }
+      continue;
+    }
+    let name: string | null = null;
+    let valueExpr: ts.Expression | null = null;
+    if (ts.isPropertyAssignment(prop)) {
+      name = ts.isIdentifier(prop.name)
+        ? prop.name.text
+        : ts.isStringLiteral(prop.name)
+          ? prop.name.text
+          : null;
+      valueExpr = prop.initializer;
+    } else if (ts.isShorthandPropertyAssignment(prop)) {
+      name = prop.name.text;
+      valueExpr = prop.name;
+    }
+    if (!name || !valueExpr) continue;
+
+    if (getClientFieldName(valueExpr, inputs) || getRootObjectName(valueExpr, inputs)) {
+      taintedKeys.add(name);
+      untaintedKeys.delete(name);
+    } else {
+      untaintedKeys.add(name);
+      taintedKeys.delete(name);
+    }
+  }
+
+  return { taintedKeys, untaintedKeys };
+}
+
+function isSchemaParseOfClient(
+  call: ts.CallExpression,
+  inputs: ClientInputs,
+): { isParse: boolean; isSafeParse: boolean; objectLiteralKeys?: Set<string>; untaintedKeys?: Set<string>; unsafeRoot?: boolean } {
   const method = getCalleeMethodName(call);
-  if (method !== "parse" && method !== "safeParse") {
+  if (
+    method !== "parse" &&
+    method !== "safeParse" &&
+    method !== "parseAsync" &&
+    method !== "safeParseAsync"
+  ) {
     return { isParse: false, isSafeParse: false };
   }
   const arg = call.arguments[0];
   if (!arg) return { isParse: false, isSafeParse: false };
   const unwrapped = unwrapExpr(arg);
-  const argIsClient =
-    (ts.isIdentifier(unwrapped) && rootObjects.has(unwrapped.text)) ||
-    (ts.isCallExpression(unwrapped) && isRequestMethodCall(unwrapped, reqParamName, ["json", "formData"]));
+  const isSafe = method === "safeParse" || method === "safeParseAsync";
 
-  return { isParse: argIsClient, isSafeParse: argIsClient && method === "safeParse" };
+  if (
+    (ts.isIdentifier(unwrapped) && inputs.rootObjects.has(unwrapped.text)) ||
+    (ts.isCallExpression(unwrapped) &&
+      (isRequestMethodCall(unwrapped, inputs.reqParamName, ["json", "formData"]) ||
+        isObjectFromEntriesOfClient(
+          unwrapped,
+          inputs.rootObjects,
+          inputs.formDataVars,
+          inputs.reqParamName,
+        )))
+  ) {
+    return { isParse: true, isSafeParse: isSafe };
+  }
+
+  if (ts.isObjectLiteralExpression(unwrapped)) {
+    const { taintedKeys, untaintedKeys } = getClientTaintedObjectLiteralKeys(unwrapped, inputs);
+    if (taintedKeys.size > 0) {
+      return {
+        isParse: true,
+        isSafeParse: isSafe,
+        objectLiteralKeys: taintedKeys,
+        untaintedKeys,
+        unsafeRoot: untaintedKeys.size > 0,
+      };
+    }
+  }
+
+  return { isParse: false, isSafeParse: false };
 }
 
 function bindDestructuredObject(
@@ -338,6 +439,8 @@ function bindDestructuredObject(
   varsByName: Map<string, string>,
   rootObjects?: Set<string>,
   isSafeParseResult = false,
+  allowedKeys?: Set<string>,
+  blockedKeys?: Set<string>,
 ): void {
   for (const el of pattern.elements) {
     const propName =
@@ -351,11 +454,15 @@ function bindDestructuredObject(
       if (isSafeParseResult && propName === "data" && rootObjects) {
         rootObjects.add(el.name.text);
       } else if (propName) {
-        varsByName.set(el.name.text, propName);
+        if (!blockedKeys?.has(propName) && (!allowedKeys || allowedKeys.has("*") || allowedKeys.has(propName))) {
+          varsByName.set(el.name.text, propName);
+        }
       }
     } else if (ts.isObjectBindingPattern(el.name)) {
       // Nested destructuring: `const { cart: { amount } } = body` or `const { data: { amount } } = safeParse(...)`
-      bindDestructuredObject(el.name, varsByName, rootObjects, false);
+      const nestedAllowed = isSafeParseResult && propName === "data" ? allowedKeys : undefined;
+      const nestedBlocked = isSafeParseResult && propName === "data" ? blockedKeys : undefined;
+      bindDestructuredObject(el.name, varsByName, rootObjects, false, nestedAllowed, nestedBlocked);
     }
   }
 }
@@ -457,12 +564,27 @@ export function collectClientInputs(
       }
 
       if (ts.isCallExpression(init)) {
-        const parseInfo = isSchemaParseOfClient(init, rootObjects, reqParamName);
-        if (isRequestMethodCall(init, reqParamName, ["json"]) || parseInfo.isParse) {
+        const parseInfo = isSchemaParseOfClient(init, inputs);
+        const isFromEntries = isObjectFromEntriesOfClient(
+          init,
+          rootObjects,
+          formDataVars,
+          reqParamName,
+        );
+        if (isRequestMethodCall(init, reqParamName, ["json"]) || isFromEntries || parseInfo.isParse) {
           if (ts.isIdentifier(decl.name)) {
-            rootObjects.add(decl.name.text);
+            if (!parseInfo.unsafeRoot) {
+              rootObjects.add(decl.name.text);
+            }
           } else if (ts.isObjectBindingPattern(decl.name)) {
-            bindDestructuredObject(decl.name, varsByName, rootObjects, parseInfo.isSafeParse);
+            bindDestructuredObject(
+              decl.name,
+              varsByName,
+              parseInfo.unsafeRoot ? undefined : rootObjects,
+              parseInfo.isSafeParse,
+              parseInfo.objectLiteralKeys,
+              parseInfo.untaintedKeys,
+            );
           }
           continue;
         }
@@ -505,9 +627,17 @@ export function collectClientInputs(
         formDataVars.add(assign.left.text);
         rootObjects.add(assign.left.text);
       } else if (ts.isCallExpression(rhs)) {
-        const parseInfo = isSchemaParseOfClient(rhs, rootObjects, reqParamName);
-        if (isRequestMethodCall(rhs, reqParamName, ["json"]) || parseInfo.isParse) {
-          rootObjects.add(assign.left.text);
+        const parseInfo = isSchemaParseOfClient(rhs, inputs);
+        const isFromEntries = isObjectFromEntriesOfClient(
+          rhs,
+          rootObjects,
+          formDataVars,
+          reqParamName,
+        );
+        if (isRequestMethodCall(rhs, reqParamName, ["json"]) || isFromEntries || parseInfo.isParse) {
+          if (!parseInfo.unsafeRoot) {
+            rootObjects.add(assign.left.text);
+          }
         } else {
           const field = getClientFieldName(rhs, inputs);
           if (field) varsByName.set(assign.left.text, field);

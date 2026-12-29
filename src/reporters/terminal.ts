@@ -92,6 +92,12 @@ export function formatTerminal(result: ScanResult): string {
       lines.push(`  - ${s.file}: ${s.reason}`);
     }
   }
+  if (result.coverage.parsedWithErrors.length > 0) {
+    lines.push(paint("33", `Parsed with errors (${result.coverage.parsedWithErrors.length} file(s)):`));
+    for (const s of result.coverage.parsedWithErrors) {
+      lines.push(`  - ${s.file}: ${s.reason}`);
+    }
+  }
 
   lines.push("");
   lines.push(

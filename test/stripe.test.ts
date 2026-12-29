@@ -665,6 +665,149 @@ describe("Rule 5: stripe/fulfill-unpaid-order", () => {
     });
     assert.equal(res.findings.length, 0);
   });
+
+  it("lowers severity to medium when every detected checkout.sessions.create restricts payment_method_types to card", () => {
+    const res = scanVirtualRepo({
+      "app/api/checkout/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST() {
+          const session = await stripe.checkout.sessions.create({
+            mode: "payment",
+            payment_method_types: ["card"],
+            line_items: [{ price: "price_123", quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+          return Response.json({ url: session.url });
+        }
+      `,
+      "app/api/webhooks/stripe/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          if (event.type === "checkout.session.completed") {
+            const session = event.data.object as any;
+            await supabase.from("profiles").update({ plan: "pro" }).eq("id", session.metadata.userId);
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 1);
+    assert.equal(res.findings[0]?.ruleId, "stripe/fulfill-unpaid-order");
+    assert.equal(res.findings[0]?.severity, "medium");
+    assert.match(res.findings[0]?.note ?? "", /payment_method_types to \["card"\]/);
+    assert.match(res.findings[0]?.note ?? "", /delayed payment methods/i);
+  });
+
+  it("keeps severity critical when any checkout.sessions.create omits payment_method_types or allows delayed methods", () => {
+    const res = scanVirtualRepo({
+      "app/api/checkout-a/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST() {
+          const session = await stripe.checkout.sessions.create({
+            mode: "payment",
+            payment_method_types: ["card"],
+            line_items: [{ price: "price_123", quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+          return Response.json({ url: session.url });
+        }
+      `,
+      "app/api/checkout-b/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST() {
+          const session = await stripe.checkout.sessions.create({
+            mode: "payment",
+            line_items: [{ price: "price_123", quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+          return Response.json({ url: session.url });
+        }
+      `,
+      "app/api/webhooks/stripe/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          if (event.type === "checkout.session.completed") {
+            const session = event.data.object as any;
+            await supabase.from("profiles").update({ plan: "pro" }).eq("id", session.metadata.userId);
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 1);
+    assert.equal(res.findings[0]?.ruleId, "stripe/fulfill-unpaid-order");
+    assert.equal(res.findings[0]?.severity, "critical");
+  });
+
+  it("keeps severity critical when paymentLinks.create is present or checkout options variable is mutated", () => {
+    const webhookFile = `
+      import Stripe from "stripe";
+      const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+      export async function POST(req: Request) {
+        const raw = await req.text();
+        const secret = process.env.STRIPE_WEBHOOK_SECRET;
+        if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+        const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+        if (event.type === "checkout.session.completed") {
+          const session = event.data.object as any;
+          await supabase.from("profiles").update({ plan: "pro" }).eq("id", session.metadata.userId);
+        }
+        return Response.json({ ok: true });
+      }
+    `;
+
+    const withPaymentLink = scanVirtualRepo({
+      "app/api/checkout/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST() {
+          await stripe.checkout.sessions.create({
+            mode: "payment",
+            payment_method_types: ["card"],
+            line_items: [{ price: "price_123", quantity: 1 }],
+            success_url: "https://app.test/ok",
+          });
+          await stripe.paymentLinks.create({ line_items: [{ price: "price_123", quantity: 1 }] });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/webhooks/stripe/route.ts": webhookFile,
+    });
+    assert.equal(withPaymentLink.findings[0]?.severity, "critical");
+
+    const withMutatedParams = scanVirtualRepo({
+      "app/api/checkout/route.ts": `
+        import Stripe from "stripe";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST() {
+          const params: any = {
+            mode: "payment",
+            payment_method_types: ["card"],
+            line_items: [{ price: "price_123", quantity: 1 }],
+            success_url: "https://app.test/ok",
+          };
+          params.payment_method_types.push("us_bank_account");
+          await stripe.checkout.sessions.create(params);
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/webhooks/stripe/route.ts": webhookFile,
+    });
+    assert.equal(withMutatedParams.findings[0]?.severity, "critical");
+  });
 });
 
 describe("Rule 6: stripe/fulfill-from-success-url", () => {

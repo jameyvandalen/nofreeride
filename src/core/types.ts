@@ -62,6 +62,7 @@ export interface ScanCoverage {
   handlersChecked: number;
   rulesExecuted: number;
   skippedFiles: SkippedFile[];
+  parsedWithErrors: SkippedFile[];
   checked: string[];
   notChecked: string[];
 }

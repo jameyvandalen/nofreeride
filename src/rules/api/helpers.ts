@@ -191,6 +191,27 @@ export function detectPaidApiCalls(root: ts.Node, sourceFile: ts.SourceFile): Pa
   return results;
 }
 
+// `send("team@app.test", message)`, where the helper's `to` is a parameter and every caller here passes a fixed address.
+function sendsOnlyToFixedArgument(helperCalls: PaidApiCall[], decl: ts.Node, name: string, root: ts.Node): boolean {
+  if (!ts.isFunctionDeclaration(decl) && !ts.isArrowFunction(decl) && !ts.isFunctionExpression(decl)) return false;
+  return helperCalls.every(({ call, provider }) => {
+    if (provider !== "Resend" || !call.arguments[0]) return false;
+    const payload = unwrapExpr(call.arguments[0]);
+    if (!ts.isObjectLiteralExpression(payload)) return false;
+    const to = findObjectPropertyAssignments(payload).find((p) => p.name === "to");
+    const toExpr = to && unwrapExpr(to.value);
+    if (!toExpr || !ts.isIdentifier(toExpr)) return false;
+    const index = decl.parameters.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === toExpr.text);
+    if (index < 0) return false;
+    return findAll(root, ts.isCallExpression)
+      .filter((c) => ts.isIdentifier(c.expression) && c.expression.text === name)
+      .every((c) => {
+        const arg = c.arguments[index] && unwrapExpr(c.arguments[index]!);
+        return Boolean(arg && (ts.isStringLiteralLike(arg) || /^process\.env\.\w+$/.test(arg.getText())));
+      });
+  });
+}
+
 export function detectPaidApiCallsWithOneHop(
   root: ts.Node,
   parsed: ParsedSourceFile,
@@ -214,6 +235,38 @@ export function detectPaidApiCallsWithOneHop(
           provider: helperCalls[0]!.provider,
         });
       }
+    }
+
+    // Also resolve one hop same file helpers (skipping self-recursion and fixed-recipient contact helpers).
+    const seenSameFile = new Set<string>();
+    for (const call of findAll(root, ts.isCallExpression)) {
+      if (!ts.isIdentifier(call.expression)) continue;
+      const name = call.expression.text;
+      if (seenSameFile.has(name)) continue;
+      seenSameFile.add(name);
+
+      const decl = findDirectDeclarationInFile(parsed.sourceFile, name);
+      if (!decl) continue;
+      if (decl.getStart() <= root.getStart() && decl.getEnd() >= root.getEnd()) continue;
+
+      const helperCalls = detectPaidApiCalls(decl, parsed.sourceFile);
+      if (helperCalls.length === 0) continue;
+
+      if (
+        (ts.isFunctionDeclaration(decl) ||
+          ts.isArrowFunction(decl) ||
+          ts.isFunctionExpression(decl)) &&
+        isFixedRecipientContactForm(helperCalls, decl, true)
+      ) {
+        continue;
+      }
+
+      if (sendsOnlyToFixedArgument(helperCalls, decl, name, root)) continue;
+
+      viaHelperCalls.push({
+        call,
+        provider: helperCalls[0]!.provider,
+      });
     }
   }
 
