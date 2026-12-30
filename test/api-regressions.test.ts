@@ -562,3 +562,150 @@ describe("jose jwtVerify helpers and monorepo/two-hop getSession", () => {
     );
   });
 });
+
+describe("custom secret header checks in paid routes", () => {
+  it("accepts fail-closed inbound header checks against secret env vars including next/headers", () => {
+    const res = scanAll({
+      "app/api/internal-key/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          const key = req.headers.get("x-internal-key");
+          if (!key || key !== process.env.INTERNAL_API_KEY) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/service-role/route.ts": `
+        import { Resend } from "resend";
+        const resend = new Resend(process.env.RESEND_API_KEY);
+        export async function POST(req: Request) {
+          const authHeader = req.headers.get("authorization");
+          if (authHeader !== \`Bearer \${process.env.SUPABASE_SERVICE_ROLE_KEY}\`) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          const { to, html } = await req.json();
+          await resend.emails.send({ from: "hi@example.com", to, subject: "Hi", html });
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/next-headers/route.ts": `
+        import { headers } from "next/headers";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        const EXPECTED_TOKEN = process.env.WORKER_AUTH_TOKEN;
+        export async function POST() {
+          const h = await headers();
+          if (h.get("x-worker-token") !== EXPECTED_TOKEN) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/inline-next-headers/route.ts": `
+        import { headers } from "next/headers";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          if ((await headers()).get("x-admin-password") !== process.env.ADMIN_PASSWORD) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0, JSON.stringify(res.findings, null, 2));
+  });
+
+  it("rejects spoofable headers, non-secret or public env names, fail-open &&, and backwards === guards", () => {
+    const res = scanAll({
+      "app/api/origin-url/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          if (req.headers.get("origin") !== process.env.APP_URL) {
+            return new Response("", { status: 403 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/spoofable-header/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          if (req.headers.get("x-forwarded-host") !== process.env.INTERNAL_API_KEY) {
+            return new Response("", { status: 403 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/keycloak-url/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          if (req.headers.get("x-api-key") !== process.env.KEYCLOAK_URL) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/public-key/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          if (req.headers.get("x-api-key") !== process.env.STRIPE_PUBLIC_KEY) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/anon-key/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          if (req.headers.get("x-api-key") !== process.env.SUPABASE_ANON_KEY) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/fail-open-and/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          const key = req.headers.get("x-api-key");
+          if (key && key !== process.env.INTERNAL_API_KEY) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/backwards-eq/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          const key = req.headers.get("x-api-key");
+          if (key === process.env.INTERNAL_API_KEY) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings
+        .map((f) => ({ file: f.file, ruleId: f.ruleId, severity: f.severity }))
+        .sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/anon-key/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/backwards-eq/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/fail-open-and/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/keycloak-url/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/origin-url/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/public-key/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/spoofable-header/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+      ],
+    );
+  });
+});

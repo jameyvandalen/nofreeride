@@ -598,19 +598,281 @@ function isWebhookVerifyCall(
   return false;
 }
 
-function hasInboundSecretHeaderGuard(root: ts.Node): boolean {
-  // Require a secret env var comparison inside an `if` guard alongside a header read,
-  // NOT an outbound `fetch(..., { headers: { Authorization: process.env.API_SECRET } })`.
-  const hasHeaderRead = /\.headers\.get\s*\(/.test(root.getText());
-  if (!hasHeaderRead) return false;
+const SECRET_ENV_TOKENS = new Set(["SECRET", "KEY", "TOKEN", "PASSWORD"]);
+const PUBLIC_ENV_TOKENS = new Set(["PUBLIC", "PUBLISHABLE", "ANON"]);
+const SPOOFABLE_HEADERS = new Set(["origin", "referer", "host", "user-agent"]);
+
+function isSecretEnvName(name: string): boolean {
+  const parts = name.toUpperCase().split("_").filter(Boolean);
+  if (parts.some((p) => PUBLIC_ENV_TOKENS.has(p))) return false;
+  return parts.some((p) => SECRET_ENV_TOKENS.has(p));
+}
+
+function isSpoofableHeaderName(headerName: string): boolean {
+  const lower = headerName.trim().toLowerCase();
+  return SPOOFABLE_HEADERS.has(lower) || lower.startsWith("x-forwarded-");
+}
+
+function getProcessEnvName(node: ts.Node): string | null {
+  if (ts.isPropertyAccessExpression(node) && node.expression.getText() === "process.env") {
+    return node.name.text;
+  }
+  if (ts.isElementAccessExpression(node) && node.expression.getText() === "process.env") {
+    return getStringLiteral(node.argumentExpression);
+  }
+  return null;
+}
+
+function hasIdentifierInSet(node: ts.Node, names: Set<string>): boolean {
+  if (names.size === 0) return false;
+  return findAll(node, ts.isIdentifier).some((id) => {
+    if (!names.has(id.text)) return false;
+    if (ts.isPropertyAccessExpression(id.parent) && id.parent.name === id) return false;
+    if (ts.isPropertyAssignment(id.parent) && id.parent.name === id) return false;
+    return true;
+  });
+}
+
+function exprUsesSecretEnv(node: ts.Node, secretVars: Set<string>): boolean {
+  for (const prop of findAll(node, ts.isPropertyAccessExpression)) {
+    const envName = getProcessEnvName(prop);
+    if (envName && isSecretEnvName(envName)) return true;
+  }
+  for (const elem of findAll(node, ts.isElementAccessExpression)) {
+    const envName = getProcessEnvName(elem);
+    if (envName && isSecretEnvName(envName)) return true;
+  }
+  return hasIdentifierInSet(node, secretVars);
+}
+
+function collectSecretEnvVars(root: ts.Node, sourceFile: ts.SourceFile): Set<string> {
+  const secretVars = new Set<string>();
+  const decls: ts.VariableDeclaration[] = [];
+
+  for (const stmt of sourceFile.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      decls.push(...stmt.declarationList.declarations);
+    }
+  }
+  decls.push(...findAll(root, ts.isVariableDeclaration));
+
+  for (let pass = 0; pass < 2; pass++) {
+    for (const decl of decls) {
+      if (!decl.initializer) continue;
+      if (
+        ts.isObjectBindingPattern(decl.name) &&
+        unwrapExpr(decl.initializer).getText() === "process.env"
+      ) {
+        for (const el of decl.name.elements) {
+          if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue;
+          const propName =
+            el.propertyName && ts.isIdentifier(el.propertyName)
+              ? el.propertyName.text
+              : el.name.text;
+          if (isSecretEnvName(propName)) {
+            secretVars.add(el.name.text);
+          }
+        }
+        continue;
+      }
+      if (exprUsesSecretEnv(decl.initializer, secretVars)) {
+        for (const bound of extractBoundIdentifiers(decl.name)) {
+          secretVars.add(bound);
+        }
+      }
+    }
+  }
+
+  return secretVars;
+}
+
+function isHeadersObjectExpr(expr: ts.Expression, headerObjVars: Set<string>): boolean {
+  const u = unwrapExpr(expr);
+  if (ts.isCallExpression(u) && getCalleeMethodName(u) === "headers") {
+    return true;
+  }
+  if (ts.isPropertyAccessExpression(u) && u.name.text === "headers") {
+    return true;
+  }
+  if (ts.isIdentifier(u) && headerObjVars.has(u.text)) {
+    return true;
+  }
+  return false;
+}
+
+function isDirectInboundHeaderRead(call: ts.CallExpression, headerObjVars: Set<string>): boolean {
+  if (!ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== "get") {
+    return false;
+  }
+  if (!isHeadersObjectExpr(call.expression.expression, headerObjVars)) {
+    return false;
+  }
+  const arg = call.arguments[0];
+  if (!arg) return false;
+  const headerName = getStringLiteral(arg);
+  if (headerName !== null && isSpoofableHeaderName(headerName)) {
+    return false;
+  }
+  return true;
+}
+
+function exprUsesInboundHeader(
+  node: ts.Node,
+  headerVars: Set<string>,
+  headerObjVars: Set<string>,
+): boolean {
+  for (const call of findAll(node, ts.isCallExpression)) {
+    if (isDirectInboundHeaderRead(call, headerObjVars)) return true;
+  }
+  return hasIdentifierInSet(node, headerVars);
+}
+
+function isHeaderSecretComparison(
+  bin: ts.BinaryExpression,
+  headerVars: Set<string>,
+  headerObjVars: Set<string>,
+  secretVars: Set<string>,
+): boolean {
+  const leftHeader = exprUsesInboundHeader(bin.left, headerVars, headerObjVars);
+  const rightHeader = exprUsesInboundHeader(bin.right, headerVars, headerObjVars);
+  const leftSecret = exprUsesSecretEnv(bin.left, secretVars);
+  const rightSecret = exprUsesSecretEnv(bin.right, secretVars);
+  return (leftHeader && rightSecret) || (rightHeader && leftSecret);
+}
+
+function isFailClosedSecretMismatch(
+  expr: ts.Expression,
+  headerVars: Set<string>,
+  headerObjVars: Set<string>,
+  secretVars: Set<string>,
+  matchBoolVars: Set<string>,
+  mismatchBoolVars: Set<string>,
+): boolean {
+  const u = unwrapExpr(expr);
+  if (ts.isIdentifier(u) && mismatchBoolVars.has(u.text)) {
+    return true;
+  }
+  if (ts.isBinaryExpression(u)) {
+    const op = u.operatorToken.kind;
+    if (op === ts.SyntaxKind.BarBarToken) {
+      return (
+        isFailClosedSecretMismatch(
+          u.left,
+          headerVars,
+          headerObjVars,
+          secretVars,
+          matchBoolVars,
+          mismatchBoolVars,
+        ) ||
+        isFailClosedSecretMismatch(
+          u.right,
+          headerVars,
+          headerObjVars,
+          secretVars,
+          matchBoolVars,
+          mismatchBoolVars,
+        )
+      );
+    }
+    if (
+      op === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+      op === ts.SyntaxKind.ExclamationEqualsToken
+    ) {
+      return isHeaderSecretComparison(u, headerVars, headerObjVars, secretVars);
+    }
+    return false;
+  }
+  if (ts.isPrefixUnaryExpression(u) && u.operator === ts.SyntaxKind.ExclamationToken) {
+    const inner = unwrapExpr(u.operand);
+    if (ts.isIdentifier(inner) && matchBoolVars.has(inner.text)) {
+      return true;
+    }
+    if (
+      ts.isBinaryExpression(inner) &&
+      (inner.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+        inner.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)
+    ) {
+      return isHeaderSecretComparison(inner, headerVars, headerObjVars, secretVars);
+    }
+  }
+  return false;
+}
+
+function hasInboundSecretHeaderGuard(root: ts.Node, sourceFile: ts.SourceFile): boolean {
+  const decls = findAll(root, ts.isVariableDeclaration);
+  const headerObjVars = new Set<string>();
+  for (const decl of decls) {
+    if (!decl.initializer) continue;
+    if (ts.isObjectBindingPattern(decl.name)) {
+      for (const el of decl.name.elements) {
+        if (!ts.isBindingElement(el) || !ts.isIdentifier(el.name)) continue;
+        const propName =
+          el.propertyName && ts.isIdentifier(el.propertyName)
+            ? el.propertyName.text
+            : el.name.text;
+        if (propName === "headers") headerObjVars.add(el.name.text);
+      }
+      continue;
+    }
+    if (isHeadersObjectExpr(decl.initializer, headerObjVars)) {
+      for (const bound of extractBoundIdentifiers(decl.name)) {
+        headerObjVars.add(bound);
+      }
+    }
+  }
+
+  const headerVars = new Set<string>();
+  for (let pass = 0; pass < 2; pass++) {
+    for (const decl of decls) {
+      if (!decl.initializer) continue;
+      if (exprUsesInboundHeader(decl.initializer, headerVars, headerObjVars)) {
+        for (const bound of extractBoundIdentifiers(decl.name)) {
+          headerVars.add(bound);
+        }
+      }
+    }
+  }
+
+  const secretVars = collectSecretEnvVars(root, sourceFile);
+  const matchBoolVars = new Set<string>();
+  const mismatchBoolVars = new Set<string>();
+
+  for (const decl of decls) {
+    if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+    const init = unwrapExpr(decl.initializer);
+    if (
+      ts.isBinaryExpression(init) &&
+      (init.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+        init.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken) &&
+      isHeaderSecretComparison(init, headerVars, headerObjVars, secretVars)
+    ) {
+      matchBoolVars.add(decl.name.text);
+    } else if (
+      isFailClosedSecretMismatch(
+        init,
+        headerVars,
+        headerObjVars,
+        secretVars,
+        matchBoolVars,
+        mismatchBoolVars,
+      )
+    ) {
+      mismatchBoolVars.add(decl.name.text);
+    }
+  }
 
   for (const ifStmt of findAll(root, ts.isIfStatement)) {
-    const condText = ifStmt.expression.getText();
-    const comparesSecret =
-      /process\.env\.(CRON_SECRET|INTERNAL_API_SECRET|API_SECRET|WEBHOOK_SECRET|ADMIN_SECRET)/.test(
-        condText,
-      ) || /\b(cronSecret|webhookSecret|apiSecret)\b/i.test(condText);
-    if (comparesSecret && statementAlwaysExits(ifStmt.thenStatement)) {
+    if (!statementAlwaysExits(ifStmt.thenStatement)) continue;
+    if (
+      isFailClosedSecretMismatch(
+        ifStmt.expression,
+        headerVars,
+        headerObjVars,
+        secretVars,
+        matchBoolVars,
+        mismatchBoolVars,
+      )
+    ) {
       return true;
     }
   }
@@ -621,7 +883,7 @@ type DirectAuthOutcome = "enforced" | "returns_unverified" | "none";
 
 function analyzeDirectAuth(root: ts.Node, sourceFile: ts.SourceFile): DirectAuthOutcome {
   if (hasEffectiveConstructEvent(root)) return "enforced";
-  if (hasInboundSecretHeaderGuard(root)) return "enforced";
+  if (hasInboundSecretHeaderGuard(root, sourceFile)) return "enforced";
 
   const pkgs = getImportedPackages(sourceFile);
   const hasAuth0 = pkgs.has("@auth0/nextjs-auth0");
