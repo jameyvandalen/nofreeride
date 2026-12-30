@@ -312,6 +312,85 @@ function usesBareSupabaseGetSession(root: ts.Node): boolean {
   });
 }
 
+function usesUnverifiedDecodeJwt(root: ts.Node): boolean {
+  const calls = findAll(root, ts.isCallExpression);
+  const hasDecode = calls.some((c) => getCalleeMethodName(c) === "decodeJwt");
+  if (!hasDecode) return false;
+  return !calls.some((c) => getCalleeMethodName(c) === "jwtVerify");
+}
+
+function isWithinSameFunctionScope(node: ts.Node, scopeRoot: ts.Node): boolean {
+  let current: ts.Node | undefined = node.parent;
+  while (current && current !== scopeRoot) {
+    if (ts.isFunctionLike(current)) return false;
+    current = current.parent;
+  }
+  return current === scopeRoot;
+}
+
+function isNullishOrFalseReturn(ret: ts.ReturnStatement): boolean {
+  if (!ret.expression) return true;
+  const expr = unwrapExpr(ret.expression);
+  return (
+    expr.kind === ts.SyntaxKind.NullKeyword ||
+    expr.kind === ts.SyntaxKind.FalseKeyword ||
+    (ts.isIdentifier(expr) && expr.text === "undefined")
+  );
+}
+
+function hasNullableReturnBefore(root: ts.Node, call: ts.CallExpression): boolean {
+  return findAll(root, ts.isReturnStatement).some(
+    (ret) =>
+      isWithinSameFunctionScope(ret, root) &&
+      ret.getStart() < call.getStart() &&
+      isNullishOrFalseReturn(ret),
+  );
+}
+
+function hasNonNullReturn(root: ts.Node): boolean {
+  if (ts.isArrowFunction(root) && !ts.isBlock(root.body)) return true;
+  return findAll(root, ts.isReturnStatement).some(
+    (ret) => isWithinSameFunctionScope(ret, root) && !isNullishOrFalseReturn(ret),
+  );
+}
+
+function catchBlockRejects(block: ts.Block): boolean {
+  for (const stmt of findAll(block, ts.isThrowStatement)) {
+    if (isWithinSameFunctionScope(stmt, block)) return true;
+  }
+  for (const call of findAll(block, ts.isCallExpression)) {
+    if (!isWithinSameFunctionScope(call, block)) continue;
+    const method = getCalleeMethodName(call);
+    if (method === "redirect" || method === "unauthorized") return true;
+  }
+  for (const ret of findAll(block, ts.isReturnStatement)) {
+    if (!isWithinSameFunctionScope(ret, block) || !ret.expression) continue;
+    if (isNullishOrFalseReturn(ret)) continue;
+    if (exprRejectsUnauthorized(ret.expression)) return true;
+    const nums = findAll(ret.expression, ts.isNumericLiteral);
+    if (nums.some((n) => n.text === "403")) return true;
+    if (/\bforbidden\b/i.test(ret.expression.getText())) return true;
+  }
+  return false;
+}
+
+function isSwallowedInTryCatch(call: ts.CallExpression, root: ts.Node): boolean {
+  let current: ts.Node | undefined = call.parent;
+  while (current && current !== root) {
+    if (ts.isFunctionLike(current)) return false;
+    if (ts.isTryStatement(current) && current.catchClause) {
+      const inTry =
+        call.getStart() >= current.tryBlock.getStart() &&
+        call.getEnd() <= current.tryBlock.getEnd();
+      if (inTry && !catchBlockRejects(current.catchClause.block)) {
+        return true;
+      }
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
 const ASSERTING_AUTH_METHODS = new Set([
   "protect",
   "verifyIdToken",
@@ -558,6 +637,23 @@ function analyzeDirectAuth(root: ts.Node, sourceFile: ts.SourceFile): DirectAuth
       if (method !== "protect" || /auth/i.test(fullName)) {
         return "enforced";
       }
+    }
+
+    // `jose` `jwtVerify` enforces auth when uncaught, or returns a nullable payload when wrapped in `try/catch -> null` or preceded by `if (!token) return null`.
+    if (method === "jwtVerify") {
+      const nullableBefore = hasNullableReturnBefore(root, call);
+      const swallowed = isSwallowedInTryCatch(call, root);
+      if (!nullableBefore && !swallowed) {
+        return "enforced";
+      }
+      const { vars, isReturned } = getAssignedAuthVars(call);
+      if (!nullableBefore && vars.length > 0 && hasGuardOnAuthVars(root, vars)) {
+        return "enforced";
+      }
+      if (isReturned || returnsAuthVar(root, vars) || hasNonNullReturn(root)) {
+        returnsAuthWithoutGuard = true;
+      }
+      continue;
     }
 
     if (isWebhookVerifyCall(call, root, sourceFile)) {
@@ -853,7 +949,7 @@ export function checkAuthStatus(
   // Detect unknown auth-like call names so callers get `medium` instead of a noisy `critical`.
   if (!hasUnknownWrapperOrHint) {
     for (const name of calledNames) {
-      if (UNKNOWN_AUTH_HINT_RE.test(name) && name !== "getSession") {
+      if (UNKNOWN_AUTH_HINT_RE.test(name) && name !== "getSession" && name !== "jwtVerify") {
         hasUnknownWrapperOrHint = true;
         break;
       }
@@ -863,7 +959,13 @@ export function checkAuthStatus(
   if (!hasUnknownWrapperOrHint) {
     for (const call of findAll(root, ts.isCallExpression)) {
       const method = getCalleeMethodName(call);
-      if (!method || !GUARDED_CURRENT_AUTH_HINT_RE.test(method)) continue;
+      if (!method) continue;
+      const fullName = getCalleeName(call) ?? "";
+      const isNonSupabaseGetSession =
+        method === "getSession" &&
+        !/supabase/i.test(fullName) &&
+        !/\.auth\.getSession$/i.test(fullName);
+      if (!GUARDED_CURRENT_AUTH_HINT_RE.test(method) && !isNonSupabaseGetSession) continue;
       if (isCallDirectlyInsideExitingIf(call)) {
         hasUnknownWrapperOrHint = true;
         break;
@@ -876,14 +978,19 @@ export function checkAuthStatus(
     }
   }
 
+  const calledUnits = getCalledUnits(root, parsed, project);
   const bareSession =
     wrapperBareSupabase ||
     usesBareSupabaseGetSession(root) ||
-    getCalledUnits(root, parsed, project).some((u) => usesBareSupabaseGetSession(u.node));
+    calledUnits.some((u) => usesBareSupabaseGetSession(u.node));
+
+  const unverifiedDecode =
+    usesUnverifiedDecodeJwt(root) ||
+    calledUnits.some((u) => usesUnverifiedDecodeJwt(u.node));
 
   return {
     hasAuth: false,
-    hasUnknownAuthHint: hasUnknownWrapperOrHint && !bareSession,
+    hasUnknownAuthHint: hasUnknownWrapperOrHint && !bareSession && !unverifiedDecode,
     onlySupabaseGetSession: bareSession,
   };
 }

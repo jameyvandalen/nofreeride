@@ -346,3 +346,219 @@ describe("Fix 3: custom auth helpers like getCurrentMember() downgrade to medium
     );
   });
 });
+
+describe("jose jwtVerify helpers and monorepo/two-hop getSession", () => {
+  it("accepts a guarded getSession helper built on jose jwtVerify and direct jwtVerify checks", () => {
+    const res = scanAll({
+      "lib/session.ts": `
+        import { cookies } from "next/headers";
+        import { jwtVerify } from "jose";
+        const secret = new TextEncoder().encode(process.env.SESSION_SECRET);
+        export async function getSession() {
+          const token = (await cookies()).get("session")?.value;
+          if (!token) return null;
+          try {
+            const { payload } = await jwtVerify(token, secret);
+            return payload;
+          } catch {
+            return null;
+          }
+        }
+        export async function requireJwtSession() {
+          const token = (await cookies()).get("session")?.value;
+          if (!token) throw new Error("unauthorized");
+          const { payload } = await jwtVerify(token, secret);
+          return payload;
+        }
+      `,
+      "app/api/helper-guarded/route.ts": `
+        import { getSession } from "@/lib/session";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const session = await getSession();
+          if (!session) return new Response("Unauthorized", { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/helper-throwing/route.ts": `
+        import { requireJwtSession } from "@/lib/session";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          await requireJwtSession();
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/direct-try-catch/route.ts": `
+        import { jwtVerify } from "jose";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        const secret = new TextEncoder().encode(process.env.SESSION_SECRET);
+        export async function POST(req: Request) {
+          const token = req.headers.get("authorization")?.slice(7) ?? "";
+          try {
+            await jwtVerify(token, secret);
+          } catch {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0, JSON.stringify(res.findings, null, 2));
+  });
+
+  it("keeps unguarded jwtVerify getSession, swallowed jwtVerify, and decodeJwt critical", () => {
+    const res = scanAll({
+      "lib/session.ts": `
+        import { cookies } from "next/headers";
+        import { jwtVerify, decodeJwt } from "jose";
+        const secret = new TextEncoder().encode(process.env.SESSION_SECRET);
+        export async function getSession() {
+          const token = (await cookies()).get("session")?.value;
+          if (!token) return null;
+          try {
+            const { payload } = await jwtVerify(token, secret);
+            return payload;
+          } catch {
+            return null;
+          }
+        }
+        export async function getDecodedSession() {
+          const token = (await cookies()).get("session")?.value;
+          if (!token) return null;
+          return decodeJwt(token);
+        }
+      `,
+      "app/api/unguarded-helper/route.ts": `
+        import { getSession } from "@/lib/session";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          await getSession();
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/swallowed/route.ts": `
+        import { jwtVerify } from "jose";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        const secret = new TextEncoder().encode(process.env.SESSION_SECRET);
+        export async function POST(req: Request) {
+          const token = req.headers.get("authorization")?.slice(7) ?? "";
+          try {
+            await jwtVerify(token, secret);
+          } catch {
+            console.error("bad token");
+          }
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/decode-direct/route.ts": `
+        import { decodeJwt } from "jose";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST(req: Request) {
+          const token = req.headers.get("authorization")?.slice(7) ?? "";
+          const payload = decodeJwt(token);
+          if (!payload) return new Response("Unauthorized", { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/decode-helper/route.ts": `
+        import { getDecodedSession } from "@/lib/session";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const session = await getDecodedSession();
+          if (!session) return new Response("Unauthorized", { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings
+        .map((f) => ({ file: f.file, ruleId: f.ruleId, severity: f.severity }))
+        .sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/decode-direct/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/decode-helper/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/swallowed/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/unguarded-helper/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+      ],
+    );
+  });
+
+  it("downgrades guarded monorepo @repo/auth getSession and two-hop getSession -> decrypt to medium", () => {
+    const res = scanAll({
+      "lib/crypto.ts": `
+        import { jwtVerify } from "jose";
+        const secret = new TextEncoder().encode(process.env.SESSION_SECRET);
+        export async function decrypt(token: string) {
+          const { payload } = await jwtVerify(token, secret);
+          return payload;
+        }
+      `,
+      "lib/session.ts": `
+        import { cookies } from "next/headers";
+        import { decrypt } from "./crypto";
+        export async function getSession() {
+          const cookie = (await cookies()).get("session")?.value;
+          if (!cookie) return null;
+          return decrypt(cookie);
+        }
+      `,
+      "app/api/monorepo-session/route.ts": `
+        import { getSession } from "@repo/auth";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const session = await getSession();
+          if (!session) return new Response("Unauthorized", { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/monorepo-user/route.ts": `
+        import { getCurrentUser } from "@repo/auth";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const user = await getCurrentUser();
+          if (!user) return new Response("Unauthorized", { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/two-hop/route.ts": `
+        import { getSession } from "@/lib/session";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const session = await getSession();
+          if (!session) return new Response("Unauthorized", { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/monorepo-unguarded/route.ts": `
+        import { getSession } from "@repo/auth";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          await getSession();
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings
+        .map((f) => ({ file: f.file, ruleId: f.ruleId, severity: f.severity }))
+        .sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/monorepo-session/route.ts", ruleId: "api/paid-route-no-auth", severity: "medium" },
+        { file: "app/api/monorepo-unguarded/route.ts", ruleId: "api/paid-route-no-auth", severity: "critical" },
+        { file: "app/api/monorepo-user/route.ts", ruleId: "api/paid-route-no-auth", severity: "medium" },
+        { file: "app/api/two-hop/route.ts", ruleId: "api/paid-route-no-auth", severity: "medium" },
+      ],
+    );
+  });
+});
