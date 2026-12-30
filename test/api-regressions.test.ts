@@ -709,3 +709,100 @@ describe("custom secret header checks in paid routes", () => {
     );
   });
 });
+
+describe("proxy.ts and middleware.ts notes on paid routes without inline auth", () => {
+  it("keeps severity and adds a neutral note when proxy.ts or middleware.ts is present", () => {
+    const withProxy = scanAll({
+      "proxy.ts": `
+        import { clerkMiddleware } from "@clerk/nextjs/server";
+        export default clerkMiddleware();
+      `,
+      "app/api/chat/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.equal(withProxy.findings.length, 1);
+    assert.equal(withProxy.findings[0]?.severity, "critical");
+    assert.equal(
+      withProxy.findings[0]?.note,
+      "proxy.ts was found; check whether it protects this route.",
+    );
+
+    const withSrcMiddleware = scanAll({
+      "src/middleware.ts": `
+        export function middleware() {}
+      `,
+      "src/app/api/chat/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.equal(withSrcMiddleware.findings.length, 1);
+    assert.equal(withSrcMiddleware.findings[0]?.severity, "critical");
+    assert.equal(
+      withSrcMiddleware.findings[0]?.note,
+      "src/middleware.ts was found; check whether it protects this route.",
+    );
+
+    const withoutBoundary = scanAll({
+      "app/api/chat/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    assert.equal(withoutBoundary.findings.length, 1);
+    assert.equal(withoutBoundary.findings[0]?.note, undefined);
+  });
+
+  it("appends the boundary note to existing getSession() and unknown-helper notes instead of replacing them", () => {
+    const res = scanAll({
+      "proxy.ts": `
+        import { clerkMiddleware } from "@clerk/nextjs/server";
+        export default clerkMiddleware();
+      `,
+      "app/api/supa/route.ts": `
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const { data: { session } } = await supabase.auth.getSession();
+          if (!session) return new Response("Unauthorized", { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+      "app/api/unknown/route.ts": `
+        import { getSession } from "@repo/auth";
+        import OpenAI from "openai";
+        const openai = new OpenAI();
+        export async function POST() {
+          const session = await getSession();
+          if (!session) return new Response("Unauthorized", { status: 401 });
+          return Response.json(await openai.chat.completions.create({ model: "gpt-4o-mini", messages: [] }));
+        }
+      `,
+    });
+    const byFile = new Map(res.findings.map((f) => [f.file, f]));
+    assert.equal(byFile.get("app/api/supa/route.ts")?.severity, "critical");
+    assert.match(byFile.get("app/api/supa/route.ts")?.note ?? "", /Supabase getSession\(\)/);
+    assert.match(
+      byFile.get("app/api/supa/route.ts")?.note ?? "",
+      /proxy\.ts was found; check whether it protects this route\./,
+    );
+
+    assert.equal(byFile.get("app/api/unknown/route.ts")?.severity, "medium");
+    assert.match(byFile.get("app/api/unknown/route.ts")?.note ?? "", /unrecognized auth-like helper/);
+    assert.match(
+      byFile.get("app/api/unknown/route.ts")?.note ?? "",
+      /proxy\.ts was found; check whether it protects this route\./,
+    );
+  });
+});

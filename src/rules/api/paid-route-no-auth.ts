@@ -8,10 +8,27 @@ import {
   isFixedRecipientContactForm,
 } from "./helpers.js";
 
+function findBoundaryFileForRoute(routeFile: string, fileSet: Set<string>): string | null {
+  const match = routeFile.match(/^(.*?)(?:^|\/)(?:src\/)?app\//);
+  const prefix = match?.[1] ? `${match[1]}/` : "";
+  const candidates = [
+    `${prefix}proxy.ts`,
+    `${prefix}proxy.js`,
+    `${prefix}src/proxy.ts`,
+    `${prefix}src/proxy.js`,
+    `${prefix}middleware.ts`,
+    `${prefix}middleware.js`,
+    `${prefix}src/middleware.ts`,
+    `${prefix}src/middleware.js`,
+  ];
+  return candidates.find((c) => fileSet.has(c)) ?? null;
+}
+
 export const paidRouteNoAuthRule: RuleImplementation = {
   id: "api/paid-route-no-auth",
   run(files: ParsedSourceFile[], project?: ProjectIndex): Finding[] {
     const idx = project ?? createProjectIndex(files);
+    const fileSet = new Set(files.map((f) => f.file));
     const findings: Finding[] = [];
     const seen = new Set<string>();
 
@@ -46,12 +63,23 @@ export const paidRouteNoAuthRule: RuleImplementation = {
         if (hasAuth) continue;
 
         const severity = hasUnknownAuthHint ? "medium" : undefined;
-        const note = onlySupabaseGetSession
-          ? "Supabase getSession() reads unverified cookies on the server; use getUser() or getClaims() instead."
-          : hasUnknownAuthHint
-            ? "An unrecognized auth-like helper or wrapper was found; verify it rejects unauthenticated callers."
-            : undefined;
+        const notes: string[] = [];
+        if (onlySupabaseGetSession) {
+          notes.push(
+            "Supabase getSession() reads unverified cookies on the server; use getUser() or getClaims() instead.",
+          );
+        } else if (hasUnknownAuthHint) {
+          notes.push(
+            "An unrecognized auth-like helper or wrapper was found; verify it rejects unauthenticated callers.",
+          );
+        }
 
+        const boundaryFile = findBoundaryFileForRoute(parsed.file, fileSet);
+        if (boundaryFile) {
+          notes.push(`${boundaryFile} was found; check whether it protects this route.`);
+        }
+
+        const note = notes.length > 0 ? notes.join(" ") : undefined;
         const finding = makeFinding(this.id, targetFile, firstPaidCall.call, note, severity);
         const key = `${finding.file}:${finding.line}`;
         if (!seen.has(key)) {
