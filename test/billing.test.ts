@@ -620,6 +620,123 @@ describe("Rule 9: billing/double-spend-credits", () => {
       ],
     );
   });
+
+  it("flags unguarded Drizzle sql credit decrements and insufficient where guards", () => {
+    const res = scanVirtualRepo({
+      "app/api/drizzle-unguarded/route.ts": `
+        import { eq, sql } from "drizzle-orm";
+        export async function POST(req: Request) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          if (!user || user.credits < 1) return Response.json({ error: "insufficient" }, { status: 402 });
+          await db.update(users).set({ credits: sql\`\${users.credits} - 1\` }).where(eq(users.id, userId));
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/drizzle-gt-zero-ten/route.ts": `
+        import { and, eq, gt, sql } from "drizzle-orm";
+        export async function POST(req: Request) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          if (!user || user.credits < 10) return Response.json({ error: "insufficient" }, { status: 402 });
+          await db
+            .update(users)
+            .set({ credits: sql\`\${users.credits} - 10\` })
+            .where(and(eq(users.id, userId), gt(users.credits, 0)));
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/drizzle-raw-gt-zero-ten/route.ts": `
+        import { and, eq, sql } from "drizzle-orm";
+        export async function POST(req: Request) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          if (!user || user.credits < 10) return Response.json({ error: "insufficient" }, { status: 402 });
+          await db
+            .update(users)
+            .set({ credits: sql\`\${users.credits} - 10\` })
+            .where(and(eq(users.id, userId), sql\`\${users.credits} > 0\`));
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/drizzle-gt-zero-var/route.ts": `
+        import { and, eq, gt, sql } from "drizzle-orm";
+        export async function spend(userId: string, cost: number) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          if (!user || user.credits < cost) throw new Error("insufficient");
+          await db
+            .update(users)
+            .set({ credits: sql\`\${users.credits} - \${cost}\` })
+            .where(and(eq(users.id, userId), gt(users.credits, 0)));
+        }
+      `,
+      "app/api/drizzle-guard-on-select/route.ts": `
+        import { and, eq, gte, sql } from "drizzle-orm";
+        export async function spend(userId: string, cost: number) {
+          const [user] = await db
+            .select()
+            .from(users)
+            .where(and(eq(users.id, userId), gte(users.credits, cost)));
+          if (!user || user.credits < cost) throw new Error("insufficient");
+          await db
+            .update(users)
+            .set({ credits: sql\`\${users.credits} - \${cost}\` })
+            .where(eq(users.id, userId));
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings
+        .map((f) => ({ file: f.file, ruleId: f.ruleId }))
+        .sort((a, b) => a.file.localeCompare(b.file)),
+      [
+        { file: "app/api/drizzle-gt-zero-ten/route.ts", ruleId: "billing/double-spend-credits" },
+        { file: "app/api/drizzle-gt-zero-var/route.ts", ruleId: "billing/double-spend-credits" },
+        { file: "app/api/drizzle-guard-on-select/route.ts", ruleId: "billing/double-spend-credits" },
+        { file: "app/api/drizzle-raw-gt-zero-ten/route.ts", ruleId: "billing/double-spend-credits" },
+        { file: "app/api/drizzle-unguarded/route.ts", ruleId: "billing/double-spend-credits" },
+      ],
+    );
+  });
+
+  it("passes atomic Drizzle sql decrements when the same update where clause covers the deducted amount", () => {
+    const res = scanVirtualRepo({
+      "lib/drizzle-safe.ts": `
+        import { and, eq, gt, gte, sql } from "drizzle-orm";
+        export async function spendOneGtZero(userId: string) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          if (!user || user.credits < 1) throw new Error("insufficient");
+          await db
+            .update(users)
+            .set({ credits: sql\`\${users.credits} - 1\` })
+            .where(and(eq(users.id, userId), gt(users.credits, 0)))
+            .returning();
+        }
+        export async function spendCostGte(userId: string, cost: number) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          if (!user || user.credits < cost) throw new Error("insufficient");
+          await db
+            .update(users)
+            .set({ credits: sql\`\${users.credits} - \${cost}\` })
+            .where(and(eq(users.id, userId), gte(users.credits, cost)));
+        }
+        export async function spendCostRawSql(userId: string, cost: number) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          if (!user || user.credits < cost) throw new Error("insufficient");
+          await db
+            .update(users)
+            .set({ credits: sql\`\${users.credits} - \${cost}\` })
+            .where(and(eq(users.id, userId), sql\`\${users.credits} >= \${cost}\`));
+        }
+        export async function spendOneRawGtZero(userId: string) {
+          const [user] = await db.select().from(users).where(eq(users.id, userId));
+          if (!user || user.credits < 1) throw new Error("insufficient");
+          await db
+            .update(users)
+            .set({ credits: sql<number>\`\${users.credits} - 1\` })
+            .where(and(eq(users.id, userId), sql\`\${users.credits} > 0\`));
+        }
+      `,
+    });
+    assert.equal(res.findings.length, 0, JSON.stringify(res.findings, null, 2));
+  });
 });
 
 describe("Rule 10: billing/browser-writable-credits", () => {

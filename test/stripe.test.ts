@@ -480,6 +480,58 @@ describe("Rule 4: stripe/webhook-duplicate-risk", () => {
     });
     assert.equal(res.findings.length, 0);
   });
+
+  it("flags Drizzle sql credit increments without deduplication and passes deduplicated ones", () => {
+    const res = scanVirtualRepo({
+      "app/api/webhooks/stripe-bad/route.ts": `
+        import Stripe from "stripe";
+        import { eq, sql } from "drizzle-orm";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          if (event.type === "checkout.session.completed") {
+            const session = event.data.object as any;
+            if (session.payment_status === "paid") {
+              await db
+                .update(users)
+                .set({ credits: sql\`\${users.credits} + 100\` })
+                .where(eq(users.id, session.metadata.userId));
+            }
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+      "app/api/webhooks/stripe-safe/route.ts": `
+        import Stripe from "stripe";
+        import { eq, sql } from "drizzle-orm";
+        const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
+        export async function POST(req: Request) {
+          const raw = await req.text();
+          const secret = process.env.STRIPE_WEBHOOK_SECRET;
+          if (!secret) return Response.json({ error: "missing" }, { status: 500 });
+          const event = stripe.webhooks.constructEvent(raw, req.headers.get("stripe-signature")!, secret);
+          if (event.type === "checkout.session.completed") {
+            const session = event.data.object as any;
+            if (session.payment_status === "paid") {
+              await db.insert(stripeEvents).values({ id: event.id }).onConflictDoNothing();
+              await db
+                .update(users)
+                .set({ credits: sql\`\${users.credits} + 100\` })
+                .where(eq(users.id, session.metadata.userId));
+            }
+          }
+          return Response.json({ ok: true });
+        }
+      `,
+    });
+    assert.deepEqual(
+      res.findings.map((f) => ({ file: f.file, ruleId: f.ruleId })),
+      [{ file: "app/api/webhooks/stripe-bad/route.ts", ruleId: "stripe/webhook-duplicate-risk" }],
+    );
+  });
 });
 
 describe("Rule 5: stripe/fulfill-unpaid-order", () => {

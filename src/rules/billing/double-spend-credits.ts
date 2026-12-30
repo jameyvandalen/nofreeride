@@ -142,12 +142,221 @@ function isSubtractionExpr(expr: ts.Expression): boolean {
   return ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.MinusToken;
 }
 
-function collectSubtractedBalanceVars(fnBody: ts.Node): Set<string> {
-  const vars = new Set<string>();
+function normalizeAmountText(raw: string): string {
+  let s = raw.trim();
+  while (s.startsWith("(") && s.endsWith(")")) {
+    s = s.slice(1, -1).trim();
+  }
+  return s.replace(/\s+/g, "");
+}
+
+function parseNonNegativeNumber(text: string): number | null {
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isSqlTaggedTemplate(node: ts.Node): node is ts.TaggedTemplateExpression {
+  if (!ts.isTaggedTemplateExpression(node)) return false;
+  const tag = unwrapExpr(node.tag);
+  if (ts.isIdentifier(tag)) return tag.text === "sql";
+  if (ts.isPropertyAccessExpression(tag)) return tag.name.text === "sql";
+  return false;
+}
+
+type TemplateSegment = { kind: "text"; text: string } | { kind: "expr"; text: string };
+
+function getTemplateSegments(tpl: ts.TemplateLiteral): TemplateSegment[] {
+  if (ts.isNoSubstitutionTemplateLiteral(tpl)) {
+    return [{ kind: "text", text: tpl.text }];
+  }
+  const segs: TemplateSegment[] = [{ kind: "text", text: tpl.head.text }];
+  for (const span of tpl.templateSpans) {
+    segs.push({ kind: "expr", text: unwrapExpr(span.expression).getText() });
+    segs.push({ kind: "text", text: span.literal.text });
+  }
+  return segs;
+}
+
+function extractSqlDecrementAmount(expr: ts.Expression): string | null {
+  const u = unwrapExpr(expr);
+  if (!isSqlTaggedTemplate(u)) return null;
+  const segs = getTemplateSegments(u.template);
+
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i]!;
+    if (seg.kind === "expr" && BALANCE_FIELD_RE.test(seg.text)) {
+      const next = segs[i + 1];
+      if (next?.kind === "text") {
+        const match = next.text.match(/^(?:,\s*0)?\s*\)?\s*-\s*(.*)$/s);
+        if (match) {
+          const rest = match[1]!.trim().replace(/^\(+/, "");
+          const numMatch = rest.match(/^(\d+(?:\.\d+)?)/);
+          if (numMatch) return numMatch[1]!;
+          if (rest === "" && segs[i + 2]?.kind === "expr") {
+            return normalizeAmountText(segs[i + 2]!.text);
+          }
+          return "*";
+        }
+      }
+    }
+    if (seg.kind === "text") {
+      const textMatch = seg.text.match(
+        new RegExp(`(?:${BALANCE_FIELD_RE.source})\\s*\\)?\\s*-\\s*(?:(\\d+(?:\\.\\d+)?)|$)`, "s"),
+      );
+      if (textMatch) {
+        if (textMatch[2]) return textMatch[2];
+        if (segs[i + 1]?.kind === "expr") {
+          return normalizeAmountText(segs[i + 1]!.text);
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractSqlBalanceGuards(
+  tpl: ts.TaggedTemplateExpression,
+): Array<{ op: ">=" | ">"; rhs: string }> {
+  const fullText = tpl.template.getText();
+  if (/\bOR\b/i.test(fullText)) return [];
+
+  const segs = getTemplateSegments(tpl.template);
+  const guards: Array<{ op: ">=" | ">"; rhs: string }> = [];
+
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i]!;
+    if (seg.kind === "expr" && BALANCE_FIELD_RE.test(seg.text)) {
+      const next = segs[i + 1];
+      if (next?.kind === "text") {
+        const match = next.text.match(/^\s*\)?\s*(>=|>)\s*(.*)$/s);
+        if (match) {
+          const op = match[1] as ">=" | ">";
+          const rest = match[2]!.trim().replace(/^\(+/, "");
+          const numMatch = rest.match(/^(\d+(?:\.\d+)?)/);
+          if (numMatch) {
+            guards.push({ op, rhs: numMatch[1]! });
+          } else if (rest === "" && segs[i + 2]?.kind === "expr") {
+            guards.push({ op, rhs: normalizeAmountText(segs[i + 2]!.text) });
+          }
+        }
+      }
+    }
+    if (seg.kind === "text") {
+      const re = new RegExp(
+        `(?:${BALANCE_FIELD_RE.source})\\s*\\)?\\s*(>=|>)\\s*(?:(\\d+(?:\\.\\d+)?)|$)`,
+        "gs",
+      );
+      for (const m of seg.text.matchAll(re)) {
+        const op = m[2] as ">=" | ">";
+        if (m[3]) {
+          guards.push({ op, rhs: m[3] });
+        } else if (segs[i + 1]?.kind === "expr") {
+          guards.push({ op, rhs: normalizeAmountText(segs[i + 1]!.text) });
+        }
+      }
+    }
+  }
+
+  return guards;
+}
+
+function guardCoversDeduction(
+  op: ">=" | ">",
+  guardRhs: string,
+  deductedAmount: string,
+): boolean {
+  if (deductedAmount === "*") return false;
+  const g = normalizeAmountText(guardRhs);
+  const d = normalizeAmountText(deductedAmount);
+  if (g === d) return true;
+
+  const guardNum = parseNonNegativeNumber(g);
+  const deductNum = parseNonNegativeNumber(d);
+  if (guardNum === null || deductNum === null) return false;
+
+  if (op === ">=") {
+    return guardNum >= deductNum;
+  }
+  // Strict `>` only safely covers integer deductions when guard >= deducted - 1 (for example `> 0` for `- 1`).
+  return Number.isInteger(guardNum) && Number.isInteger(deductNum) && guardNum >= deductNum - 1;
+}
+
+function isInsideOrCall(node: ts.Node, stopAt: ts.Node): boolean {
+  let current: ts.Node | undefined = node.parent;
+  while (current && current !== stopAt) {
+    if (ts.isCallExpression(current) && getCalleeMethodName(current) === "or") {
+      return true;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+function findChainedWhereCall(setCall: ts.CallExpression): ts.CallExpression | null {
+  let current: ts.Node = setCall;
+  while (
+    current.parent &&
+    ts.isPropertyAccessExpression(current.parent) &&
+    current.parent.expression === current &&
+    current.parent.parent &&
+    ts.isCallExpression(current.parent.parent)
+  ) {
+    const outerCall = current.parent.parent;
+    if (current.parent.name.text === "where") {
+      return outerCall;
+    }
+    current = outerCall;
+  }
+  return null;
+}
+
+function hasAtomicDrizzleWhereGuard(
+  setCall: ts.CallExpression,
+  deductedAmount: string,
+): boolean {
+  const whereCall = findChainedWhereCall(setCall);
+  if (!whereCall) return false;
+
+  for (const arg of whereCall.arguments) {
+    for (const call of findAll(arg, ts.isCallExpression)) {
+      if (isInsideOrCall(call, whereCall)) continue;
+      const method = getCalleeMethodName(call);
+      if (method !== "gte" && method !== "gt") continue;
+      const col = call.arguments[0];
+      const rhs = call.arguments[1];
+      if (!col || !rhs) continue;
+      if (!BALANCE_FIELD_RE.test(col.getText())) continue;
+      const op = method === "gte" ? ">=" : ">";
+      if (guardCoversDeduction(op, unwrapExpr(rhs).getText(), deductedAmount)) {
+        return true;
+      }
+    }
+
+    for (const tpl of findAll(arg, isSqlTaggedTemplate)) {
+      if (isInsideOrCall(tpl, whereCall)) continue;
+      const guards = extractSqlBalanceGuards(tpl);
+      if (guards.some((g) => guardCoversDeduction(g.op, g.rhs, deductedAmount))) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function collectSubtractedBalanceVars(fnBody: ts.Node): Map<string, string | null> {
+  const vars = new Map<string, string | null>();
   for (const decl of findAll(fnBody, ts.isVariableDeclaration)) {
     if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
     if (isSubtractionExpr(decl.initializer) && BALANCE_FIELD_RE.test(decl.initializer.getText())) {
-      vars.add(decl.name.text);
+      vars.set(decl.name.text, null);
+      continue;
+    }
+    const sqlAmount = extractSqlDecrementAmount(decl.initializer);
+    if (sqlAmount !== null) {
+      vars.set(decl.name.text, sqlAmount);
     }
   }
   return vars;
@@ -280,6 +489,16 @@ function findNonAtomicSubtractUpdate(fnBody: ts.Node): ts.CallExpression | null 
       const isInlineSubtract = isSubtractionExpr(prop.value);
       const isSubtractedVar = ts.isIdentifier(prop.value) && subtractedVars.has(prop.value.text);
       const isUnguardedPrismaDecrement = isUnguardedDecrementObject(prop.value);
+      const sqlDecrementAmount =
+        extractSqlDecrementAmount(prop.value) ??
+        (ts.isIdentifier(prop.value) ? (subtractedVars.get(prop.value.text) ?? null) : null);
+
+      if (sqlDecrementAmount !== null) {
+        if (method === "set" && hasAtomicDrizzleWhereGuard(call, sqlDecrementAmount)) {
+          continue;
+        }
+        return call;
+      }
 
       if (isInlineSubtract || isSubtractedVar || isUnguardedPrismaDecrement) {
         return call;
