@@ -2,7 +2,7 @@
 
 `nofreeride` (`npx nofreeride`) is a local static checker for money logic in Next.js App Router, Stripe, Supabase and AI SDK apps. It targets fulfillment, pricing, credits, billing IDs, webhooks and exposed secret keys.
 
-Current version: `v0.1.4` (Apache-2.0, Node.js >= 20). Rule details are in [RULES.md](./RULES.md).
+Current version: `v0.2.0` (Apache-2.0, Node.js >= 20). Rule details are in [RULES.md](./RULES.md).
 
 ## Goals
 

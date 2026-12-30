@@ -1,4 +1,4 @@
-# Rules (`v0.1.4`)
+# Rules (`v0.2.0`)
 
 `nofreeride` includes 14 v1 rules. It reports only what the static checker found, using factual headlines and stable rule IDs for CI config, JSON output and inline ignores. Companion design notes are in [DESIGN.md](./DESIGN.md).
 
@@ -78,7 +78,7 @@ Stripe webhook secret may be empty when verifying. `stripe-node` only added an e
 
 Stripe webhook increments credits or inserts rows without dedup key.
 
-- Flags when: a Stripe webhook handler increments credits (`credits + N`, `increment`, or an RPC adding credits) or performs an unkeyed `insert` (not `upsert`) on billing, credits, or orders without referencing `event.id`, Checkout `session.id`, or a processed-events table or key.
+- Flags when: a Stripe webhook handler increments credits (`credits + N`, `increment`, Drizzle `` sql`${users.credits} + 100` ``, or an RPC adding credits) or performs an unkeyed `insert` (not `upsert`) on billing, credits or orders without referencing `event.id`, Checkout `session.id` or a processed-events table or key.
 - Safe pattern: use idempotent `.upsert(...)`, check and record `event.id`, or deduplicate by Checkout Session ID or a unique constraint.
 - Risk: Stripe retries webhooks on timeouts and errors, so unkeyed inserts or increments can apply the same payment more than once.
 - Fix: record `event.id` (or Checkout `session.id`) with a `UNIQUE` constraint and skip processing when already seen, returning `200 OK`.
@@ -129,8 +129,8 @@ Billing customer ID or target user ID comes from client input.
 
 Credit balance check and deduction are not atomic.
 
-- Flags when: code reads a numeric credit or balance field, checks `if (balance >= cost)` (or `< cost` / `<= 0`) in JS/TS and then runs a separate `.update({ credits: balance - cost })` without an atomic SQL conditional update, RPC, or locked transaction.
-- Safe pattern: use a Supabase credit-deduction `.rpc(...)`, a conditional SQL `UPDATE ... SET balance = balance - $1 WHERE user_id = $2 AND balance >= $1`, or a transaction with SQL `FOR UPDATE` / conditional decrement.
+- Flags when: code reads a numeric credit or balance field, checks `if (balance >= cost)` (or `< cost` / `<= 0`) in JS/TS and then runs a separate `.update({ credits: balance - cost })`, unguarded Prisma `{ decrement }` or unguarded Drizzle `` .set({ credits: sql`${users.credits} - 1` }) `` without an atomic SQL conditional update, RPC or locked transaction.
+- Safe pattern: use a Supabase credit-deduction `.rpc(...)`, conditional SQL `UPDATE ... SET balance = balance - $1 WHERE user_id = $2 AND balance >= $1`, Prisma `updateMany` with `gte`, a Drizzle `.set(...).where(...)` guard on the same update covering the deducted amount (`gte(users.credits, cost)`, `gt(users.credits, 0)` when subtracting `1` or equivalent raw `sql` guard), or a `Serializable` transaction.
 - Risk: concurrent requests can pass the same balance check before any write commits and spend the same credits more than once.
 - Fix: deduct atomically in Postgres with `WHERE balance >= cost` (or a Supabase RPC) and add a `CHECK (balance >= 0)` constraint.
 
@@ -151,9 +151,10 @@ Paid API route has no detected auth or signature check.
 
 - Flags when: a Next.js Route Handler (`app/api/**/route.ts`) or `"use server"` Server Action invokes a paid SDK (`openai` v4+ `chat.completions.create`, `responses.create`, `images.generate`, `audio.speech.create`, `embeddings.create`. `@anthropic-ai/sdk` `messages.create`, `messages.stream`, Vercel AI SDK `generateText`, `streamText`, `generateObject`, `streamObject`, `embed`, `embedMany` and `ai`-imported `generateImage`, `generateSpeech`, or `experimental_` variants, `resend` `emails.send`, `batch.send` or direct `fetch` calls to `api.openai.com`, `api.anthropic.com`, `api.resend.com`, `generativelanguage.googleapis.com`, `api.deepseek.com`, or `openrouter.ai/api`) with no detected auth or signature check in the handler, within one same-file helper, or within one direct import.
 - Ignored: local non-paid functions sharing a Vercel AI SDK name (such as a local `embed()` helper) and fixed-recipient Resend helpers (including when every call passes a string literal or `process.env.X` for `to`).
-- Accepted auth checks: NextAuth/Auth.js `auth()`, `getServerSession()`, Clerk `auth()` / `currentUser()`, Firebase `verifyIdToken()`, Supabase `getUser()` / `getClaims()`, verified webhook signatures (Stripe `constructEvent`, Svix, or provider HMAC checks) and verified cron secrets (`CRON_SECRET`, `INTERNAL_API_SECRET`, `API_SECRET`, `WEBHOOK_SECRET`, `ADMIN_SECRET`).
+- Accepted auth checks: NextAuth/Auth.js `auth()`, `getServerSession()`, Clerk `auth()` / `currentUser()`, Firebase `verifyIdToken()`, `jose` `jwtVerify()` (uncaught, fail-closed `try/catch` or via a helper whose return value is guarded in the route, `decodeJwt()` is not accepted), Supabase `getUser()` / `getClaims()`, verified webhook signatures (Stripe `constructEvent`, Svix, or provider HMAC checks) and fail-closed inbound secret header checks via `req.headers.get(...)` or Next.js `headers().get(...)` against secret env vars (names containing `SECRET`, `KEY`, `TOKEN` or `PASSWORD` as whole `_`-separated parts, excluding `PUBLIC`, `PUBLISHABLE`, `ANON` and spoofable headers like `origin`, `referer`, `host`, `user-agent` or `x-forwarded-*`).
+- Unresolved guarded helpers (such as `getSession()` or `getCurrentUser()` imported from a monorepo package like `@repo/auth` or a 2-hop helper) are reported at `medium` so they do not fail CI at the default `--fail-on high` threshold.
 - Bare Supabase `getSession()` is not accepted because Supabase documents that server code should not trust it.
-- Next.js 16 `proxy.ts` and `middleware.ts` are detected, but their presence alone does not lower severity since many only refresh sessions.
+- Next.js 16 `proxy.ts` and `middleware.ts` are detected and noted on unauthenticated route findings so you can check whether they protect the route without lowering severity since many only refresh sessions.
 - Risk: unauthenticated callers or bots can hit paid AI or email endpoints directly and run up charges.
 - Fix: require verified auth (or a webhook/cron signature) and return `401` or `403` before calling the paid provider.
 

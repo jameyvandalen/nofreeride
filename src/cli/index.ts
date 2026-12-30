@@ -30,7 +30,7 @@ const SEVERITY_RANK: Record<Severity, number> = {
 };
 
 function printHelp(): void {
-  console.log(`nofreeride v${VERSION} - Finds the ways users can get your paid plans or API credits for free.
+  console.log(`nofreeride v${VERSION} - Finds the bugs that let users get your paid plans or API credits for free.
 
 Scans Next.js (App Router), Stripe, Supabase, and AI SDK code locally for billing, fulfillment, webhook, credit, and exposed-key bugs.
 Runs 100% locally with no telemetry, no network calls, and no API key required.

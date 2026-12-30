@@ -75,7 +75,7 @@ Full rule details, safe patterns and exemptions are in [RULES.md](./RULES.md). D
 
 ## Real-world testing notes
 
-On `v0.1.4`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories locally (read-only clones, no dependencies installed, no repo code executed). Five had no App Router handlers and were excluded. Across the remaining **27 App Router repos** (3,901 JS/TS files, 344 handlers and Server Actions, 0 skipped, 0 parsed with syntax errors), 10 reported 0 findings and 60 total findings came back:
+On `v0.2.0`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories locally (read-only clones, no dependencies installed, no repo code executed). Five had no App Router handlers and were excluded. Across the remaining **27 App Router repos** (3,901 JS/TS files, 344 handlers and Server Actions, 0 skipped, 0 parsed with syntax errors), 11 reported 0 findings and 59 total findings came back:
 
 | Category | Findings | Notes |
 | --- | ---: | --- |
@@ -84,11 +84,11 @@ On `v0.1.4`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories l
 | Latent (card-only) | 10 | Across 9 repos; lowered to `medium` when all checkouts restrict `payment_method_types: ["card"]` |
 | Schema / retry error | 6 | Across 6 repos (no duplicate grants) |
 | Subtle replay risk | 1 | Unsigned query parameter on a signed webhook |
-| False positives | 6 | Single-repo FPs across these same 27 repos (0 repeat FPs after `v0.1.2` was tuned on them) |
+| False positives | 5 | Single-repo FPs across 5 of these 27 repos (0 repeat FPs after `v0.1.2` was tuned on them) |
 
-Excluding the 21 demo only SDK example routes, 16 of the remaining 39 findings were real bugs. Because `v0.1.2` was tuned on these same 27 repos, a future run on unseen repos is still needed to measure false positives out of sample.
+Excluding the 21 demo only SDK example routes, 16 of the remaining 38 findings were real bugs. Because `v0.1.2` and `v0.2.0` were tuned on these same 27 repos, a run on unseen repos is planned next to measure false positives out of sample.
 
-Clean reference templates with 0 findings on `v0.1.4`: `vercel/chatbot` (`a8989b5`), `nextjs/saas-starter` (`6e33e58`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
+Clean reference templates with 0 findings on `v0.2.0`: `vercel/chatbot` (`a8989b5`), `nextjs/saas-starter` (`6e33e58`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
 
 ## Why not Semgrep or an AI review?
 
@@ -122,7 +122,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - run: npx nofreeride@0.1.4 --format md
+      - run: npx nofreeride@0.2.0 --format md
 ```
 
 Output formats: `--format terminal` (default), `--format md`, `--format json`.
