@@ -86,9 +86,24 @@ On `v0.2.0`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories l
 | Subtle replay risk | 1 | Unsigned query parameter on a signed webhook |
 | False positives | 5 | Single-repo FPs across 5 of these 27 repos (0 repeat FPs after `v0.1.2` was tuned on them) |
 
-Excluding the 21 demo only SDK example routes, 16 of the remaining 38 findings were real bugs. Because `v0.1.2` and `v0.2.0` were tuned on these same 27 repos, a run on unseen repos is planned next to measure false positives out of sample.
+Excluding the 21 demo only SDK example routes, 16 of the remaining 38 findings were real bugs. Because `v0.1.2` and `v0.2.0` were tuned on these same 27 repos, the unseen repo run below measures first-run behavior out of sample.
 
 Clean reference templates with 0 findings on `v0.2.0`: `vercel/chatbot` (`a8989b5`), `nextjs/saas-starter` (`6e33e58`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
+
+### Unseen repos (first run on published `v0.2.0`)
+
+After releasing `v0.2.0` I scanned **15 additional public Next.js App Router repos** (including 6 using Drizzle, with no overlap in repos or authors) using published `npx nofreeride@0.2.0` (read-only shallow clones, no dependencies installed, no repo code executed). Across **3,264 JS/TS files** and **414 handlers and Server Actions** (0 skipped, 0 parsed with syntax errors), 6 reported 0 findings and 25 total findings came back. All 25 findings were checked by hand at the scanned commits and recorded before making any rule changes:
+
+| Category | Findings | Notes |
+| --- | ---: | --- |
+| Real bugs | 7 | Across 3 repos (1 unused `billingPortal` IDOR, 2 `fulfill-unpaid-order` with delayed methods allowed, 1 unauth AI Server Action reported twice, 1 spoofable origin check on an email route, 1 empty secret fallback on `stripe` `< 22.6.2`. Reported privately, unfixed repos are not named) |
+| Non-atomic check-before-create | 1 | Lookup before `.create()` without an atomic key |
+| Public docs/demo AI chat route | 1 | Unauthenticated `streamText` in a docs app (`proxy.ts` does no auth) |
+| Latent (card-only) | 4 | Across 4 repos, lowered to `medium` when all checkouts restrict `payment_method_types: ["card"]` |
+| Transactional / auth / newsletter emails | 7 | Across 3 repos, intentionally unauthenticated (need rate limiting or CAPTCHA rather than login) |
+| False positives on safe code or tests | 5 | Across 4 repos (`stripe.parseEventNotification`, a Standard Webhooks test vector in a `.test.ts` file, `error instanceof Error` catch narrowing, a subscription-status spread helper and 2 hop idempotent credit grants) |
+
+The unseen run surfaced three clear follow up items (`stripe.parseEventNotification`, test-file vectors and transactional auth/newsletter emails), tracked in [issue #5](https://github.com/jameyvandalen/nofreeride/issues/5).
 
 ## Why not Semgrep or an AI review?
 
