@@ -10,6 +10,7 @@ import {
 import type { ParsedSourceFile, RuleImplementation } from "../../core/runner.js";
 import type { Finding } from "../../core/types.js";
 import { isStripeWebhookRoute } from "../stripe/helpers.js";
+import { DONATION_NOTE, isDonationAmount, isInsideMetadata } from "./donation-context.js";
 import {
   collectClientInputs,
   findObjectPropertyAssignments,
@@ -139,8 +140,10 @@ export const priceFromClientRule: RuleImplementation = {
         if (hasAdminAuthorization(handler, inputs)) continue;
 
         const targetFile = handler.ownerFile;
-        const report = (node: ts.Node): void => {
-          const f = makeFinding(this.id, targetFile, node);
+        const report = (node: ts.Node, isDonation = false): void => {
+          const f = isDonation
+            ? makeFinding(this.id, targetFile, node, DONATION_NOTE, "medium")
+            : makeFinding(this.id, targetFile, node);
           const key = `${f.file}:${f.line}:${f.column}`;
           if (!seen.has(key)) {
             seen.add(key);
@@ -152,7 +155,7 @@ export const priceFromClientRule: RuleImplementation = {
         for (const call of calls) {
           if (isStripeCheckoutOrPaymentCall(call)) {
             const props = collectCheckoutProps(call, handler.node.body);
-            let flaggedCall = false;
+            const clientAmounts: typeof props = [];
             let hasClientPriceId = false;
             let separateClientGrantNode: ts.Node | null = null;
 
@@ -161,19 +164,23 @@ export const priceFromClientRule: RuleImplementation = {
               if (!clientField || QUANTITY_FIELD_RE.test(clientField)) continue;
 
               if (STRIPE_AMOUNT_PROPS.has(prop.name)) {
-                report(prop.node);
-                flaggedCall = true;
-                break;
-              }
-
-              if (prop.name === "price" && /price/i.test(clientField)) {
+                clientAmounts.push(prop);
+              } else if (prop.name === "price" && /price/i.test(clientField)) {
                 hasClientPriceId = true;
               } else if (SEPARATE_PLAN_OR_CREDIT_META.has(prop.name)) {
                 separateClientGrantNode = prop.node;
               }
             }
 
-            if (!flaggedCall && hasClientPriceId && separateClientGrantNode) {
+            const [firstAmount] = clientAmounts;
+            if (firstAmount) {
+              // An amount repeated in `metadata` is not what gets charged
+              const charged = clientAmounts.filter((p) => !isInsideMetadata(p, call));
+              const product = (charged.length > 0 ? charged : clientAmounts).find(
+                (p) => !isDonationAmount(p, call, props, parsed.file, handler),
+              );
+              report(product && product !== charged[0] ? product.node : firstAmount.node, !product);
+            } else if (hasClientPriceId && separateClientGrantNode) {
               report(separateClientGrantNode);
             }
             continue;

@@ -415,3 +415,89 @@ describe("client input read with req.json().catch(...)", () => {
     });
   }
 });
+
+describe("Rule 7: donation and tip checkouts", () => {
+  const PRICE_RULE = "billing/price-from-client";
+  const price = (source: string, path: string): string[] =>
+    scan({ [path]: source })
+      .filter((f) => f.ruleId === PRICE_RULE)
+      .map((f) => `${f.severity}${f.note ? " with note" : ""}`);
+  const LOWERED = ["medium with note"];
+
+  const item = (name: string, amount = "body.amount * 100"): string =>
+    `{ price_data: { currency: "usd", product_data: { name: ${name} }, unit_amount: ${amount} }, quantity: 1 }`;
+  const checkout = (items: string, extra = ""): string =>
+    post(`const body = await req.json();
+      const session = await stripe.checkout.sessions.create({ mode: "payment", line_items: [${items}], ${extra} });`);
+  const plain = checkout(item(`"Payment"`));
+  const SHOP = "app/api/checkout/route.ts";
+
+  const lowered: Record<string, [string, string]> = {
+    "donate route": [plain, "app/api/donate/route.ts"],
+    "donation word in a longer segment": [plain, "src/app/api/stripe/create-donation-session/route.ts"],
+    "tip route": [plain, "app/api/appointments/[id]/tip/checkout/route.ts"],
+    "tips route": [plain, "app/api/tips/checkout/route.ts"],
+    "donate button": [checkout(item(`"Payment"`), `submit_type: "donate"`), SHOP],
+    "donation metadata": [checkout(item(`"Payment"`), `metadata: { type: "one_time_donation" }`), SHOP],
+    "tip metadata": [checkout(item(`"Payment"`), `metadata: { kind: "tip" }`), SHOP],
+    "donation product name": [checkout(item("`Donation to ${charity.name}`")), SHOP],
+    "product name ending in donation": [checkout(item(`"Monthly Donation"`)), SHOP],
+    "tip product name": [checkout(item("`Tip for ${artist.name}`")), SHOP],
+    "amount repeated in metadata": [
+      checkout(item(`"Donation"`), "metadata: { amount: body.amount }"),
+      SHOP,
+    ],
+    "payment intent description": [
+      post(`const { amount } = await req.json();
+        await stripe.paymentIntents.create({ amount, currency: "usd", description: "Donation to the shelter" });`),
+      SHOP,
+    ],
+    "server action name": [
+      `"use server";
+        export async function createDonationCheckout(amount: number) {
+          await stripe.paymentIntents.create({ amount, currency: "usd" });
+        }`,
+      "app/actions/payments.ts",
+    ],
+  };
+  for (const [name, [source, path]] of Object.entries(lowered)) {
+    it(`lowers to medium: ${name}`, () => assert.deepEqual(price(source, path), LOWERED));
+  }
+
+  const critical: Record<string, [string, string]> = {
+    "normal checkout": [plain, SHOP],
+    "project folder named after donations": [plain, "donations/app/api/checkout/route.ts"],
+    "credits sold on a tips route": [plain, "app/api/checkout/tips-credits/route.ts"],
+    "credits in metadata": [checkout(item(`"Donation"`), "metadata: { credits: body.credits }"), "app/api/donate/route.ts"],
+    "plan in metadata": [checkout(item(`"Payment"`), `metadata: { type: "donation", planId: "pro" }`), SHOP],
+    "product that mentions donations": [
+      checkout(`{ price_data: { currency: "usd", product_data: { name: "T-shirt", description: "Includes a donation to charity" }, unit_amount: body.amount } }`),
+      SHOP,
+    ],
+    "product named after a donation": [checkout(item(`"Donation T-shirt"`)), SHOP],
+    "guide with tips": [checkout(item(`"10 tips for investors"`)), SHOP],
+    "type chosen by the client": [checkout(item(`"Payment"`), "metadata: { type: body.type }"), SHOP],
+    "donation line before a product line": [
+      checkout(`${item(`"Donation"`, "body.donationAmount")}, ${item(`"T-shirt"`, "body.price")}`),
+      SHOP,
+    ],
+    "client discount on a donate route": [
+      post(`const { discount } = await req.json();
+        await stripe.coupons.create({ percent_off: discount, duration: "once" });`),
+      "app/api/donate/route.ts",
+    ],
+    "credit grant on a donate route": [
+      post(`const { amount } = await req.json();
+        await supabase.from("credits").insert({ user_id: user.id, amount });`),
+      "app/api/donate/route.ts",
+    ],
+  };
+  for (const [name, [source, path]] of Object.entries(critical)) {
+    it(`stays critical: ${name}`, () => assert.deepEqual(price(source, path), ["critical"]));
+  }
+
+  it("does not flag a donation with fixed amounts", () => {
+    const source = checkout(item(`"Donation"`, "AMOUNTS[body.option]"));
+    assert.deepEqual(price(source, "app/api/donate/route.ts"), []);
+  });
+});
