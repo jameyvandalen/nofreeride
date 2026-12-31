@@ -7,7 +7,7 @@ import {
   detectPaidApiCallsWithOneHop,
   isFixedRecipientContactForm,
 } from "./helpers.js";
-import { hasEnforcedRateLimit, isAccountEmailHandler } from "./paid-route-context.js";
+import { hasEnforcedRateLimit, isAccountEmailHandler, rejectsUnknownCallers } from "./paid-route-context.js";
 
 function findBoundaryFileForRoute(routeFile: string, fileSet: Set<string>): string | null {
   const match = routeFile.match(/^(.*?)(?:^|\/)(?:src\/)?app\//);
@@ -55,7 +55,7 @@ export const paidRouteNoAuthRule: RuleImplementation = {
           continue;
         }
 
-        const { hasAuth, hasUnknownAuthHint, onlySupabaseGetSession } = checkAuthStatus(
+        const { hasAuth, hasUnknownAuthHint, onlySupabaseGetSession, usesUnverifiedDecode } = checkAuthStatus(
           handler.node.body,
           targetFile,
           idx,
@@ -63,15 +63,20 @@ export const paidRouteNoAuthRule: RuleImplementation = {
         );
         if (hasAuth) continue;
 
+        const hasUnknownAuth =
+          hasUnknownAuthHint ||
+          (!onlySupabaseGetSession &&
+            !usesUnverifiedDecode &&
+            allPaid.every((p) => rejectsUnknownCallers(handler, p.call, targetFile, idx)));
         const rateLimited = allPaid.every((p) => hasEnforcedRateLimit(handler.node.body!, p.call));
         const accountEmail = isAccountEmailHandler(parsed.file, handler, allPaid);
-        const severity = hasUnknownAuthHint || rateLimited || accountEmail ? "medium" : undefined;
+        const severity = hasUnknownAuth || rateLimited || accountEmail ? "medium" : undefined;
         const notes: string[] = [];
         if (onlySupabaseGetSession) {
           notes.push(
             "Supabase getSession() reads unverified cookies on the server; use getUser() or getClaims() instead.",
           );
-        } else if (hasUnknownAuthHint) {
+        } else if (hasUnknownAuth) {
           notes.push(
             "An unrecognized auth-like helper or wrapper was found; verify it rejects unauthenticated callers.",
           );

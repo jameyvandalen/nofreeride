@@ -426,9 +426,9 @@ const UNKNOWN_AUTH_HINT_RE =
   /(auth|session|guard|protect|verify|ensureUser|checkUser|\brequire(?:Member|Account|Viewer)\b)/i;
 
 // Narrow getter names that only count as auth hints when the caller guards their return value.
-const GUARDED_CURRENT_AUTH_HINT_RE = /^getCurrent(User|Member|Account|Viewer)$/i;
+export const GUARDED_CURRENT_AUTH_HINT_RE = /^getCurrent(User|Member|Account|Viewer)$/i;
 
-function extractBoundIdentifiers(nameNode: ts.BindingName): string[] {
+export function extractBoundIdentifiers(nameNode: ts.BindingName): string[] {
   const names: string[] = [];
   if (ts.isIdentifier(nameNode)) {
     names.push(nameNode.text);
@@ -1029,7 +1029,7 @@ function checkHelperCallInRoute(
 
 const LOGGER_CALLEE_RE = /^(console|logger|log)\./i;
 
-function exprRejectsUnauthorized(expr: ts.Expression): boolean {
+export function exprRejectsUnauthorized(expr: ts.Expression): boolean {
   const u = unwrapExpr(expr);
   if (ts.isCallExpression(u)) {
     const callee = getCalleeName(u) ?? "";
@@ -1107,6 +1107,7 @@ export interface AuthCheckResult {
   hasAuth: boolean;
   hasUnknownAuthHint: boolean;
   onlySupabaseGetSession: boolean;
+  usesUnverifiedDecode?: boolean;
 }
 
 export function checkAuthStatus(
@@ -1254,6 +1255,7 @@ export function checkAuthStatus(
     hasAuth: false,
     hasUnknownAuthHint: hasUnknownWrapperOrHint && !bareSession && !unverifiedDecode,
     onlySupabaseGetSession: bareSession,
+    usesUnverifiedDecode: unverifiedDecode,
   };
 }
 

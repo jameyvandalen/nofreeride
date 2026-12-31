@@ -779,7 +779,7 @@ function lookupVarFieldAt(name: string, atNode: ts.Node, inputs: ClientInputs): 
   return inputs.varsByName.get(name) ?? null;
 }
 
-function getRootObjectName(expr: ts.Expression, inputs: ClientInputs): string | null {
+export function getRootObjectName(expr: ts.Expression, inputs: ClientInputs): string | null {
   const unwrapped = unwrapExpr(expr);
   if (ts.isIdentifier(unwrapped) && isRootObjectAt(unwrapped.text, unwrapped, inputs)) {
     return unwrapped.text;
