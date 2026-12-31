@@ -467,7 +467,7 @@ function isCallDirectlyInsideExitingIf(call: ts.CallExpression): boolean {
  * - `let user; user = await currentUser()`
  * - `const [bot, session] = await Promise.all([..., auth()])`
  */
-function getAssignedAuthVars(call: ts.CallExpression): { vars: string[]; isReturned: boolean } {
+export function getAssignedAuthVars(call: ts.CallExpression): { vars: string[]; isReturned: boolean } {
   let current: ts.Node = call;
   while (
     current.parent &&
@@ -1255,6 +1255,17 @@ export function checkAuthStatus(
     hasUnknownAuthHint: hasUnknownWrapperOrHint && !bareSession && !unverifiedDecode,
     onlySupabaseGetSession: bareSession,
   };
+}
+
+// Verified webhook signatures and internal secret headers prove the caller is a trusted server and not a user
+export function hasServerToServerCheck(root: ts.Node, parsed: ParsedSourceFile, project: ProjectIndex): boolean {
+  const units = [{ file: parsed, node: root }, ...getCalledUnits(root, parsed, project)];
+  return units.some(
+    ({ node, file }) =>
+      hasEffectiveConstructEvent(node) ||
+      hasInboundSecretHeaderGuard(node, file.sourceFile) ||
+      findAll(node, ts.isCallExpression).some((call) => isWebhookVerifyCall(call, node, file.sourceFile)),
+  );
 }
 
 function isBoundInside(name: string, fn: ts.FunctionLikeDeclaration): boolean {

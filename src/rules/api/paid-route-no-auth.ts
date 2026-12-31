@@ -7,6 +7,7 @@ import {
   detectPaidApiCallsWithOneHop,
   isFixedRecipientContactForm,
 } from "./helpers.js";
+import { hasEnforcedRateLimit, isAccountEmailHandler } from "./paid-route-context.js";
 
 function findBoundaryFileForRoute(routeFile: string, fileSet: Set<string>): string | null {
   const match = routeFile.match(/^(.*?)(?:^|\/)(?:src\/)?app\//);
@@ -62,7 +63,9 @@ export const paidRouteNoAuthRule: RuleImplementation = {
         );
         if (hasAuth) continue;
 
-        const severity = hasUnknownAuthHint ? "medium" : undefined;
+        const rateLimited = allPaid.every((p) => hasEnforcedRateLimit(handler.node.body!, p.call));
+        const accountEmail = isAccountEmailHandler(parsed.file, handler, allPaid);
+        const severity = hasUnknownAuthHint || rateLimited || accountEmail ? "medium" : undefined;
         const notes: string[] = [];
         if (onlySupabaseGetSession) {
           notes.push(
@@ -72,6 +75,13 @@ export const paidRouteNoAuthRule: RuleImplementation = {
           notes.push(
             "An unrecognized auth-like helper or wrapper was found; verify it rejects unauthenticated callers.",
           );
+        }
+
+        if (rateLimited) {
+          notes.push("A rate limit was found, so this may be a public route by design. Make sure the limit is strict enough for what each call costs.");
+        }
+        if (accountEmail) {
+          notes.push("Account and newsletter emails usually can't require a login. Use rate limiting or a CAPTCHA to stop abuse.");
         }
 
         const boundaryFile = findBoundaryFileForRoute(parsed.file, fileSet);
