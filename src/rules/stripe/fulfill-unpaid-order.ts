@@ -319,7 +319,13 @@ function resolveCheckoutOptionsObject(
   return null;
 }
 
-// Return true only when at least one checkout.sessions.create exists and every detected one explicitly restricts payment_method_types to ["card"].
+function isCardOnlyList(expr: ts.Expression): boolean {
+  const arr = unwrapExpr(expr);
+  if (!ts.isArrayLiteralExpression(arr) || arr.elements.length !== 1) return false;
+  return getStringLiteral(unwrapExpr(arr.elements[0]!)) === "card";
+}
+
+// Return true only when at least one checkout.sessions.create exists and every detected one explicitly restricts payment methods to ["card"].
 function allCheckoutsAreCardOnly(files: ParsedSourceFile[]): boolean {
   let checkoutCount = 0;
 
@@ -334,7 +340,7 @@ function allCheckoutsAreCardOnly(files: ParsedSourceFile[]): boolean {
       if (!opts) return false;
       if (opts.properties.some(ts.isSpreadAssignment)) return false;
 
-      let paymentMethodTypesExpr: ts.Expression | null = null;
+      const methodLists: ts.Expression[] = [];
       for (const prop of opts.properties) {
         if (!ts.isPropertyAssignment(prop)) continue;
         const propName = ts.isIdentifier(prop.name)
@@ -343,17 +349,13 @@ function allCheckoutsAreCardOnly(files: ParsedSourceFile[]): boolean {
             ? prop.name.text
             : null;
         if (propName === "automatic_payment_methods") return false;
-        if (propName === "payment_method_types") {
-          paymentMethodTypesExpr = prop.initializer;
+        // Stripe SDK v23 renamed `payment_method_types` on Checkout sessions
+        if (propName === "payment_method_types" || propName === "allowed_payment_method_types") {
+          methodLists.push(prop.initializer);
         }
       }
 
-      if (!paymentMethodTypesExpr) return false;
-      const arr = unwrapExpr(paymentMethodTypesExpr);
-      if (!ts.isArrayLiteralExpression(arr) || arr.elements.length !== 1) return false;
-      const onlyEl = arr.elements[0]!;
-      if (ts.isSpreadElement(onlyEl)) return false;
-      if (getStringLiteral(unwrapExpr(onlyEl)) !== "card") return false;
+      if (methodLists.length === 0 || !methodLists.every(isCardOnlyList)) return false;
     }
   }
 

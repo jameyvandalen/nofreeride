@@ -501,3 +501,116 @@ describe("Rule 7: donation and tip checkouts", () => {
     assert.deepEqual(price(source, "app/api/donate/route.ts"), []);
   });
 });
+
+describe("Rule 12: 401 checks with an unknown auth helper", () => {
+  const AUTH_RULE = "api/paid-route-no-auth";
+  const IMPORTS = `import { streamText } from "ai"; import { openai } from "@ai-sdk/openai"; import { lookup } from "@acme/server";`;
+  const AI = `return streamText({ model: openai("gpt-4o"), prompt: "hi" }).toTextStreamResponse();`;
+  const DENY = `return new Response("no", { status: 401 });`;
+  const route = (body: string, before = ""): string => post(body, `${IMPORTS} ${before}`);
+  const severities = (source: string, extra: Record<string, string> = {}): string[] =>
+    scan({ "app/api/chat/route.ts": source, ...extra })
+      .filter((f) => f.ruleId === AUTH_RULE)
+      .map((f) => f.severity);
+
+  const lowered: Record<string, string> = {
+    "result of an unknown helper": route(`const user = await db.auth.getUserFromRequest(req); if (!user) ${DENY} ${AI}`),
+    "helper result with catch": route(`const user = await lookup(req).catch(() => null); if (!user) ${DENY} ${AI}`),
+    "guard inside try": route(`try { const me = await lookup(req); if (!me) { ${DENY} } ${AI} } catch { return new Response("x", { status: 500 }); }`),
+    "field of the result": route(`const { ok } = await lookup(req.headers.get("x-api-key")); if (!ok) ${DENY} ${AI}`),
+    "id taken from the result": route(`const me = await lookup(req); const userId = me?.id; if (!userId) ${DENY} ${AI}`),
+    "row taken from a query": route(
+      `const result = await db.query("select * from users where api_key = $1", [req.headers.get("x-api-key")]); const user = result.rows[0]; if (!user) ${DENY} ${AI}`,
+    ),
+    "call inside the condition": route(`if (!(await lookup(req))) ${DENY} ${AI}`),
+    "error text without a status": route(`const me = await lookup(req); if (!me) return Response.json({ error: "Unauthorized" }); ${AI}`),
+    "same-file helper that throws": route(
+      `await requireStaff(); ${AI}`,
+      `async function requireStaff() { const user = await getCurrentUser(); if (!user) throw new Error("Geen toegang"); return user; }`,
+    ),
+  };
+  for (const [name, source] of Object.entries(lowered)) {
+    it(`lowers to medium: ${name}`, () => assert.deepEqual(severities(source), ["medium"]));
+  }
+
+  it("lowers to medium: imported helper that throws", () => {
+    const source = post(`await requireStaff(); ${AI}`, `${IMPORTS} import { requireStaff } from "../../../lib/staff";`);
+    const helper = `export async function requireStaff() { const me = await lookup(); if (!me) throw new Error("Unauthorized"); return me; }`;
+    assert.deepEqual(severities(source, { "lib/staff.ts": helper }), ["medium"]);
+  });
+
+  const critical: Record<string, string> = {
+    "no check": route(AI),
+    "header that is only present": route(`const token = req.headers.get("x-token"); if (!token) ${DENY} ${AI}`),
+    "header read through next/headers": route(`const h = await headers(); const token = h.get("x-token"); if (!token) ${DENY} ${AI}`),
+    "cookie that is only present": route(`const token = (await cookies()).get("sid")?.value; if (!token) ${DENY} ${AI}`),
+    "user ID from the body": route(`const { userId } = await req.json(); if (!userId) ${DENY} ${AI}`),
+    "user ID from a body read with catch": route(
+      `const body = await req.json().catch(() => ({})); const userId = body?.userId || null; if (!userId) ${DENY} ${AI}`,
+    ),
+    "missing server key after an unrelated request": route(
+      `const response = await fetch("https://example.com/status"); const label = "response key"; const key = label.length ? "" : undefined;
+       const apiKey = key || process.env.OPENAI_API_KEY; if (!apiKey) ${DENY} ${AI}`,
+    ),
+    "401 for invalid fields": route(
+      `const { success } = await lookup(req); const values = await req.json(); if (!schema.safeParse(values).success) ${DENY} ${AI}`,
+    ),
+    "lookup by an ID from the body": route(
+      `const { userId } = await req.json(); const user = await prisma.user.findUnique({ where: { id: userId } }); if (!user) ${DENY} ${AI}`,
+    ),
+    "result that is never checked": route(`const user = await lookup(req); ${AI}`),
+    "check that only logs": route(`const user = await lookup(req); if (!user) console.log("Unauthorized"); ${AI}`),
+    "check for something else": route(`const chat = await lookup(req); if (!chat) return new Response("no", { status: 404 }); ${AI}`),
+    "check after the paid call": route(
+      `const result = streamText({ model: openai("gpt-4o"), prompt: "hi" }); const user = await lookup(req); if (!user) ${DENY} return result.toTextStreamResponse();`,
+    ),
+    "check behind another condition": route(`if (process.env.STRICT) { const user = await lookup(req); if (!user) ${DENY} } ${AI}`),
+    "supabase getSession": route(
+      `const { data: { session } } = await supabase.auth.getSession(); if (!session) ${DENY} ${AI}`,
+    ),
+    "helper that never rejects": route(
+      `await loadStaff(); ${AI}`,
+      `async function loadStaff() { const user = await getCurrentUser(); return user; }`,
+    ),
+  };
+  for (const [name, source] of Object.entries(critical)) {
+    it(`stays critical: ${name}`, () => assert.deepEqual(severities(source), ["critical"]));
+  }
+});
+
+describe("Card-only checkouts on Stripe SDK v23", () => {
+  const severities = (options: string, second = ""): string[] =>
+    scan({
+      "app/api/checkout/route.ts": post(
+        `const session = await stripe.checkout.sessions.create({ mode: "payment", ${options} line_items: [{ price: "price_1", quantity: 1 }] }); ${second}`,
+      ),
+      "app/api/webhooks/stripe/route.ts": post(`
+        const event = stripe.webhooks.constructEvent(await req.text(), req.headers.get("stripe-signature")!, secret);
+        if (event.type === "checkout.session.completed") {
+          const s = event.data.object;
+          await db.order.update({ where: { stripeSessionId: s.id }, data: { status: "paid" } });
+        }`),
+    })
+      .filter((f) => f.ruleId === "stripe/fulfill-unpaid-order")
+      .map((f) => f.severity);
+
+  it("lowers allowed_payment_method_types card only", () =>
+    assert.deepEqual(severities(`allowed_payment_method_types: ["card"],`), ["medium"]));
+  it("keeps lowering payment_method_types card only", () =>
+    assert.deepEqual(severities(`payment_method_types: ["card"],`), ["medium"]));
+
+  const critical: Record<string, [string, string?]> = {
+    "a delayed method is allowed": [`allowed_payment_method_types: ["card", "sepa_debit"],`],
+    "both names are set and one allows more": [
+      `payment_method_types: ["card", "us_bank_account"], allowed_payment_method_types: ["card"],`,
+    ],
+    "excluded methods only": [`excluded_payment_method_types: ["card"],`],
+    "another checkout is not limited": [
+      `allowed_payment_method_types: ["card"],`,
+      `await stripe.checkout.sessions.create({ mode: "payment" });`,
+    ],
+  };
+  for (const [name, [options, second]] of Object.entries(critical)) {
+    it(`stays critical when ${name}`, () => assert.deepEqual(severities(options, second), ["critical"]));
+  }
+});
