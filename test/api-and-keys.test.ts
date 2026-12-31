@@ -21,7 +21,7 @@ function scanVirtualRepo(files: Record<string, string>) {
   }
 }
 
-describe("Rule 11: api/paid-route-no-auth", () => {
+describe("Rule 12: api/paid-route-no-auth", () => {
   it("flags an unauthenticated Vercel AI SDK route and lists it in route inventory", () => {
     const res = scanVirtualRepo({
       "app/api/chat/route.ts": `
@@ -363,7 +363,7 @@ describe("Rule 11: api/paid-route-no-auth", () => {
   });
 });
 
-describe("Rule 12: api/client-chosen-model", () => {
+describe("Rule 13: api/client-chosen-model", () => {
   it("flags client-supplied model passed to Vercel AI SDK wrapper", () => {
     const res = scanVirtualRepo({
       "app/api/chat/route.ts": `
@@ -407,7 +407,7 @@ describe("Rule 12: api/client-chosen-model", () => {
   });
 });
 
-describe("Rule 13: api/open-email-relay", () => {
+describe("Rule 14: api/open-email-relay", () => {
   it("flags unauthenticated Resend route where caller controls both to and html", () => {
     const res = scanVirtualRepo({
       "app/api/send-email/route.ts": `
@@ -481,7 +481,7 @@ describe("Rule 13: api/open-email-relay", () => {
   });
 });
 
-describe("Rule 14: keys/secret-exposed-to-client", () => {
+describe("Rule 15: keys/secret-exposed-to-client", () => {
   it("flags NEXT_PUBLIC_ secret env vars and full-length literal keys", () => {
     const fakeStripeLive = "sk_live_" + "AbCdEfGhIjKlMnOpQrStUvWxYz1234";
     const res = scanVirtualRepo({

@@ -14,10 +14,10 @@ import { formatTerminal } from "../src/reporters/terminal.js";
 import { V1_RULE_IMPLEMENTATIONS } from "../src/rules/index.js";
 
 describe("rule metadata", () => {
-  it("defines 14 unique v1 rules", () => {
-    assert.equal(V1_RULES.length, 14);
+  it("defines 15 unique v1 rules", () => {
+    assert.equal(V1_RULES.length, 15);
     const ids = new Set(V1_RULES.map((r) => r.id));
-    assert.equal(ids.size, 14);
+    assert.equal(ids.size, 15);
   });
 });
 
@@ -259,7 +259,7 @@ describe("reporter summary line and severity sorting", () => {
     coverage: {
       filesScanned: 4,
       handlersChecked: 4,
-      rulesExecuted: 14,
+      rulesExecuted: 15,
       skippedFiles: [],
       parsedWithErrors: [],
       checked: [],

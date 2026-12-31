@@ -35,7 +35,7 @@ export const V1_RULES: readonly RuleMeta[] = [
     category: "webhook",
     group: "Webhooks",
     risk: "Stripe retries webhooks on timeouts/errors; unkeyed inserts or increments can apply the same payment more than once.",
-    fix: "Record `event.id` (or Checkout `session.id`) with a `UNIQUE` constraint and skip processing when already seen, returning `200 OK`.",
+    fix: "Record `event.id` with a `UNIQUE` constraint and skip processing when already seen, returning `200 OK`. For credit grants, use the Checkout `session.id` as the key.",
   },
   {
     id: "stripe/fulfill-unpaid-order",
@@ -44,7 +44,7 @@ export const V1_RULES: readonly RuleMeta[] = [
     category: "fulfillment",
     group: "Fulfillment",
     risk: "Delayed payment methods can fire `checkout.session.completed` before payment has actually settled.",
-    fix: "Check `session.payment_status === \"paid\"` before fulfilling, and handle `checkout.session.async_payment_succeeded` if delayed methods are enabled.",
+    fix: "Check `session.payment_status !== \"unpaid\"` before fulfilling, and handle `checkout.session.async_payment_succeeded` if delayed methods are enabled.",
   },
   {
     id: "stripe/fulfill-from-success-url",
@@ -90,6 +90,15 @@ export const V1_RULES: readonly RuleMeta[] = [
     group: "Billing",
     risk: "Placing balance/plan updates in browser code trusts the client and breaks immediately if a database policy is loosened.",
     fix: "Move all credit, balance, and plan mutations strictly to server-side handlers/RPCs backed by verified auth or Stripe webhooks.",
+  },
+  {
+    id: "billing/plan-from-client",
+    title: "Plan or tier saved to an account comes from client input",
+    severity: "critical",
+    category: "billing-logic",
+    group: "Billing",
+    risk: "A user can send any plan name and give themselves a paid plan. Checking that the name is valid does not stop them from picking a paid one.",
+    fix: "Set the plan from a verified Stripe webhook, a retrieved Stripe session, or a stored order. If only staff should change plans, require an admin check.",
   },
   {
     id: "api/paid-route-no-auth",
