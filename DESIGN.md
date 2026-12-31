@@ -2,7 +2,7 @@
 
 `nofreeride` (`npx nofreeride`) is a local static checker for money logic in Next.js App Router, Stripe, Supabase and AI SDK apps. It targets fulfillment, pricing, credits, billing IDs, webhooks and exposed secret keys.
 
-Current version: `v0.3.0` (Apache-2.0, Node.js >= 20). Rule details are in [RULES.md](./RULES.md).
+Current version: `v0.3.1` (Apache-2.0, Node.js >= 20). Rule details are in [RULES.md](./RULES.md).
 
 ## Goals
 
@@ -44,7 +44,7 @@ Included:
 - 15 static rules for Next.js App Router, Server Actions, Stripe, Supabase, Vercel AI SDK, OpenAI (v4+), Anthropic and Resend.
 - Auto-detection of stack dependencies (`package.json`), Next.js `proxy.ts` and `middleware.ts`, `tsconfig.json` `paths` aliases and barrel re-exports.
 - Per-file error isolation. Files that fail to read or crash are skipped and listed, files with syntax errors are reported under `parsedWithErrors` while rules still run on TypeScript's recovered AST.
-- Card-only `stripe/fulfill-unpaid-order` and `stripe/fulfill-from-success-url` findings are lowered to `medium` (with a note) when at least one `checkout.sessions.create` is found, no `paymentLinks.create` is present and every detected checkout restricts `payment_method_types` to `["card"]`.
+- Card-only `stripe/fulfill-unpaid-order` and `stripe/fulfill-from-success-url` findings are lowered to `medium` (with a note) when at least one `checkout.sessions.create` is found, no `paymentLinks.create` is present and every detected checkout restricts `payment_method_types` (`allowed_payment_method_types` since Stripe SDK v23) to `["card"]`.
 - Route folders named `build`, `dist`, or `coverage` inside Next.js `app/` or `src/app/` are scanned. Non-Next.js build directories (such as `android/app/build` or standalone package `dist/` folders) stay skipped.
 - Handler and Server Action counts in coverage output, severity-sorted findings with a `Found N issue(s): ...` summary line and explicit `warnings` (terminal, Markdown and JSON) when Next.js `pages/api/**` files exist or `0` App Router handlers are checked in a Next.js repo.
 - Suppressed findings are printed with their `rule-id` and `file:line`.

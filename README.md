@@ -88,7 +88,7 @@ On `v0.2.0`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories l
 
 Excluding the 21 demo only SDK example routes, 16 of the remaining 38 findings were real bugs. Because `v0.1.2` and `v0.2.0` were tuned on these same 27 repos, the unseen repo run below measures first-run behavior out of sample.
 
-Clean reference templates with 0 findings on `v0.3.0`: `vercel/chatbot` (`a8989b5`), `nextjs/saas-starter` (`6e33e58`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
+Clean reference templates with 0 findings on `v0.3.1`: `vercel/chatbot` (`a8989b5`), `nextjs/saas-starter` (`6e33e58`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
 
 ### Unseen repos (first run on published `v0.2.0`)
 
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - run: npx nofreeride@0.3.0 --format md
+      - run: npx nofreeride@0.3.1 --format md
 ```
 
 Output formats: `--format terminal` (default), `--format md`, `--format json`.

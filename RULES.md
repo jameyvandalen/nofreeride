@@ -1,4 +1,4 @@
-# Rules (`v0.3.0`)
+# Rules (`v0.3.1`)
 
 `nofreeride` includes 15 v1 rules. It reports only what the static checker found, using factual headlines and stable rule IDs for CI config, JSON output and inline ignores. Companion design notes are in [DESIGN.md](./DESIGN.md).
 
@@ -88,7 +88,7 @@ Stripe webhook increments credits or inserts rows without dedup key.
 
 Checkout fulfillment does not check `payment_status`.
 
-- Severity is lowered to `medium` (with an explanatory note) when at least one `checkout.sessions.create` is detected, no `paymentLinks.create` is present and every detected checkout explicitly restricts `payment_method_types` to `["card"]` via an unmutated options object.
+- Severity is lowered to `medium` (with an explanatory note) when at least one `checkout.sessions.create` is detected, no `paymentLinks.create` is present and every detected checkout explicitly restricts `payment_method_types` (`allowed_payment_method_types` since Stripe SDK v23) to `["card"]` via an unmutated options object.
 - Flags when: a webhook handler branches on `checkout.session.completed` and grants plans, credits, or access without checking `session.payment_status`.
 - Safe pattern: check `payment_status !== "unpaid"` before fulfilling. `payment_status === "paid"` also passes but it skips checkouts where Stripe returns `no_payment_required`.
 - Risk: delayed payment methods (bank debits, vouchers) can fire `checkout.session.completed` before payment settles.
@@ -169,6 +169,7 @@ Paid API route has no detected auth or signature check.
 - Ignored: local non-paid functions sharing a Vercel AI SDK name (such as a local `embed()` helper) and fixed-recipient Resend helpers (including when every call passes a string literal or `process.env.X` for `to`).
 - Accepted auth checks: NextAuth/Auth.js `auth()`, `getServerSession()`, Clerk `auth()` / `currentUser()`, Firebase `verifyIdToken()`, `jose` `jwtVerify()` (uncaught, fail-closed `try/catch` or via a helper whose return value is guarded in the route, `decodeJwt()` is not accepted), Supabase `getUser()` / `getClaims()`, verified webhook signatures (Stripe `constructEvent`, Svix, or provider HMAC checks) and fail-closed inbound secret header checks via `req.headers.get(...)` or Next.js `headers().get(...)` against secret env vars (names containing `SECRET`, `KEY`, `TOKEN` or `PASSWORD` as whole `_`-separated parts, excluding `PUBLIC`, `PUBLISHABLE`, `ANON` and spoofable headers like `origin`, `referer`, `host`, `user-agent` or `x-forwarded-*`).
 - Unresolved guarded helpers (such as `getSession()` or `getCurrentUser()` imported from a monorepo package like `@repo/auth` or a 2-hop helper) are reported at `medium` so they do not fail CI at the default `--fail-on high` threshold.
+- Lowered to `medium` (with a note) when an unknown helper is awaited and the route answers `401` or `Unauthorized` before the paid call, such as `const user = await getUserFromRequest(req); if (!user) return ...`, or when an awaited helper throws in the same way. Checking only that a header, cookie or body field is present stays `critical`.
 - Lowered to `medium` (with a note) when a rate limit result is checked and blocks the request before the paid call. A limiter whose result is ignored stays `critical`.
 - Lowered to `medium` (with a note) for login, signup, password reset, verification, welcome and newsletter emails, since these usually can't require a login. Routes where the caller writes the email content stay `critical`.
 - Bare Supabase `getSession()` is not accepted because Supabase documents that server code should not trust it.
