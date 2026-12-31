@@ -8,7 +8,7 @@ import {
 } from "../../core/ast.js";
 import type { ParsedSourceFile, RuleImplementation } from "../../core/runner.js";
 import type { Finding } from "../../core/types.js";
-import { findObjectPropertyAssignments } from "./helpers.js";
+import { findObjectPropertyAssignments, isUserAccountTableName } from "./helpers.js";
 
 const ALWAYS_SENSITIVE_FIELDS = new Set([
   "credits",
@@ -32,18 +32,8 @@ const NON_SAAS_BALANCE_TABLES_RE =
 
 const PREMIUM_FIELDS = new Set(["is_premium", "isPremium"]);
 
-// Match user/profile/account style words at the end of the table or collection name so `user_profiles` matches and `user_posts` does not.
-const USER_ACCOUNT_TABLE_SUFFIX_RE =
-  /(?:^|[^a-z])(users?|profiles?|accounts?|members?|memberships?|customers?|subscriptions?|entitlements?|billing|workspaces?|teams?|orgs?|organizations?|tenants?)$/i;
-
 const CLIENT_CREDIT_RPC_RE =
   /(add|grant|increment|set|topup|upgrade|update)_?(user_?)?(credits?|balance|plan|tier|pro|premium(?:$|_?(?:access|status|plan|tier|membership|subscription|account|user)$))/i;
-
-function isUserAccountTableName(name: string, isIdentifier = false): boolean {
-  const cleaned = isIdentifier ? name.replace(/(?:DocRef|Ref|Doc)$/, "") : name;
-  const normalized = cleaned.replace(/([a-z])([A-Z])/g, "$1_$2");
-  return USER_ACCOUNT_TABLE_SUFFIX_RE.test(normalized);
-}
 
 function extractFirestorePathSegments(args: readonly ts.Expression[]): (string | null)[] {
   const segments: (string | null)[] = [];

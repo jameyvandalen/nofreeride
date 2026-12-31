@@ -294,6 +294,11 @@ function isRequestMethodCall(
   methods: readonly string[],
 ): boolean {
   if (!ts.isPropertyAccessExpression(call.expression)) return false;
+  // `req.json().catch(() => null)` still returns the request body
+  if (call.expression.name.text === "catch") {
+    const inner = unwrapExpr(call.expression.expression);
+    return ts.isCallExpression(inner) && isRequestMethodCall(inner, reqParamName, methods);
+  }
   if (!methods.includes(call.expression.name.text)) return false;
   const receiver = call.expression.expression.getText();
   if (reqParamName && receiver === reqParamName) return true;
@@ -942,6 +947,16 @@ export function findObjectPropertyAssignments(
   });
 
   return results;
+}
+
+// Match user/profile/account style words at the end of the table or collection name so `user_profiles` matches and `user_posts` does not
+const USER_ACCOUNT_TABLE_SUFFIX_RE =
+  /(?:^|[^a-z])(users?|profiles?|accounts?|members?|memberships?|customers?|subscriptions?|entitlements?|billing|workspaces?|teams?|orgs?|organizations?|tenants?)$/i;
+
+export function isUserAccountTableName(name: string, isIdentifier = false): boolean {
+  const cleaned = isIdentifier ? name.replace(/(?:DocRef|Ref|Doc)$/, "") : name;
+  const normalized = cleaned.replace(/([a-z])([A-Z])/g, "$1_$2");
+  return USER_ACCOUNT_TABLE_SUFFIX_RE.test(normalized);
 }
 
 const ADMIN_BOOL_FLAG_RE = /^is_?admin$/i;
