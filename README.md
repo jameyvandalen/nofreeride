@@ -92,7 +92,7 @@ Clean reference templates with 0 findings on `v0.3.1`: `vercel/chatbot` (`a8989b
 
 ### Unseen repos (first run on published `v0.2.0`)
 
-After releasing `v0.2.0` I scanned **15 additional public Next.js App Router repos** (including 6 using Drizzle, with no overlap in repos or authors) using published `npx nofreeride@0.2.0` (read-only shallow clones, no dependencies installed, no repo code executed). Across **3,264 JS/TS files** and **414 handlers and Server Actions** (0 skipped, 0 parsed with syntax errors), 6 reported 0 findings and 25 total findings came back. All 25 findings were checked by hand at the scanned commits and recorded before making any rule changes:
+After releasing `v0.2.0` I scanned 15 additional public Next.js App Router repos (including 6 using Drizzle, with no overlap in repos or authors) using published `npx nofreeride@0.2.0` (read-only shallow clones, no dependencies installed, no repo code executed). Across 3,264 JS/TS files and 414 handlers and Server Actions (0 skipped, 0 parsed with syntax errors), 6 reported 0 findings and 25 total findings came back. All 25 findings were checked by hand at the scanned commits and recorded before making any rule changes:
 
 | Category | Findings | Notes |
 | --- | ---: | --- |
@@ -104,6 +104,23 @@ After releasing `v0.2.0` I scanned **15 additional public Next.js App Router rep
 | False positives on safe code or tests | 5 | Across 4 repos (`stripe.parseEventNotification`, a Standard Webhooks test vector in a `.test.ts` file, `error instanceof Error` catch narrowing, a subscription-status spread helper and 2 hop idempotent credit grants) |
 
 The unseen run surfaced three clear follow up items (`stripe.parseEventNotification`, test-file vectors and transactional auth/newsletter emails), tracked in [issue #5](https://github.com/jameyvandalen/nofreeride/issues/5). Since `v0.3.0`, webhook secrets in test files are ignored and account or newsletter emails are reported as `medium`.
+
+### More unseen repos (first run on published `v0.3.0`)
+
+After releasing `v0.3.0` I scanned 18 more public repos that no earlier scan or tuning had touched, using published `npx nofreeride@0.3.0` under the same rules (read-only shallow clones, nothing installed or run). They were picked beforehand, 12 of the most starred matching repos from code search and 6 random ones with 10 stars or fewer. 43 findings came back and 22 of them where `critical`, all of them where checked by hand and recorded before changing any rules:
+
+| Category | Findings | Notes |
+| --- | ---: | --- |
+| Real or very likely bugs | 17 | Across 12 repos, which are not named. Includes orders fulfilled without a payment check, credits added twice on webhook retries, balance races and paid routes without a login check. 3 are open AI routes in one project that may be a deliberate public demo |
+| Latent (card-only) | 7 | 2 were wrongly `critical` instead of `medium` |
+| Duplicate webhook risk blocked by a unique column | 2 | The database already rejects the second insert |
+| `medium` with a note to verify | 6 | Working as intended |
+| Unclear or minor | 4 | All in one repo |
+| False positives | 7 | 6 were `critical`. 5 were login checks through a helper the checker did not know |
+
+I also noticed one real bug it missed: credits added twice on a webhook retry, hidden by a call that looked like a duplicate check.
+
+`v0.3.1` fixes the two common causes of wrong `critical` results, the unknown login helpers and card-only checkouts on Stripe SDK v23. The numbers above are from before those fixes.
 
 ## Why not Semgrep or an AI review?
 
