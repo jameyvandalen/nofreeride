@@ -26,6 +26,9 @@ const RESEND_KEY_RE = /^re_[A-Za-z0-9_]{32,}$/;
 const PLACEHOLDER_RE = /(your[_-]?key|placeholder|example|dummy|fake|test_key|xxxx|00000000)/i;
 const RESEND_KEY_CONTEXT_RE = /(resend|api[_-]?key|authorization|bearer)/i;
 
+const TEST_FILE_RE = /(?:^|\/)__tests__\/|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+const TEST_FILE_NOTE = "Found in a test file. Rotate it if it is a real key.";
+
 function isSensitiveNextPublicEnv(name: string): boolean {
   if (SAFE_NEXT_PUBLIC_KEY_RE.test(name)) return false;
   return NEXT_PUBLIC_SECRET_RE.test(name);
@@ -51,9 +54,10 @@ export const secretExposedToClientRule: RuleImplementation = {
     const findings: Finding[] = [];
 
     for (const parsed of files) {
+      const isTestFile = TEST_FILE_RE.test(parsed.file);
       const reportedLines = new Set<number>();
-      const reportOnce = (node: ts.Node): void => {
-        const finding = makeFinding(this.id, parsed, node);
+      const reportOnce = (node: ts.Node, note?: string, severity?: Finding["severity"]): void => {
+        const finding = makeFinding(this.id, parsed, node, note, severity);
         if (!reportedLines.has(finding.line)) {
           reportedLines.add(finding.line);
           findings.push(finding);
@@ -86,7 +90,10 @@ export const secretExposedToClientRule: RuleImplementation = {
         if (value.length < 30) continue;
         const contextText = lit.parent ? lit.parent.getText() : "";
         if (isFullLiteralSecret(value, contextText)) {
-          reportOnce(lit);
+          // Webhook tests need a `whsec_` value to sign fixtures so those are usually sample secrets
+          if (isTestFile && value.startsWith("whsec_")) continue;
+          if (isTestFile) reportOnce(lit, TEST_FILE_NOTE, "medium");
+          else reportOnce(lit);
         }
       }
     }
