@@ -1,6 +1,6 @@
 # Rules (`v0.2.0`)
 
-`nofreeride` includes 14 v1 rules. It reports only what the static checker found, using factual headlines and stable rule IDs for CI config, JSON output and inline ignores. Companion design notes are in [DESIGN.md](./DESIGN.md).
+`nofreeride` includes 15 v1 rules. It reports only what the static checker found, using factual headlines and stable rule IDs for CI config, JSON output and inline ignores. Companion design notes are in [DESIGN.md](./DESIGN.md).
 
 ## Output and suppressions
 
@@ -39,10 +39,11 @@ Each rule is tested against vulnerable and clean fixtures without inline suppres
 | 8 | `critical` | Billing customer ID or target user ID comes from client input | `billing/client-supplied-id` | Billing |
 | 9 | `high` | Credit balance check and deduction are not atomic | `billing/double-spend-credits` | Billing |
 | 10 | `critical` | Credit or plan field updated directly from browser code | `billing/browser-writable-credits` | Billing |
-| 11 | `critical` | Paid API route has no detected auth or signature check | `api/paid-route-no-auth` | Paid API |
-| 12 | `high` | AI model name comes from client input without an allowlist | `api/client-chosen-model` | Paid API |
-| 13 | `high` | Email route lets caller control both recipient and content | `api/open-email-relay` | Paid API |
-| 14 | `critical` | Secret key prefixed with `NEXT_PUBLIC_` or hardcoded in source code | `keys/secret-exposed-to-client` | Keys |
+| 11 | `critical` | Plan or tier saved to an account comes from client input | `billing/plan-from-client` | Billing |
+| 12 | `critical` | Paid API route has no detected auth or signature check | `api/paid-route-no-auth` | Paid API |
+| 13 | `high` | AI model name comes from client input without an allowlist | `api/client-chosen-model` | Paid API |
+| 14 | `high` | Email route lets caller control both recipient and content | `api/open-email-relay` | Paid API |
+| 15 | `critical` | Secret key prefixed with `NEXT_PUBLIC_` or hardcoded in source code | `keys/secret-exposed-to-client` | Keys |
 
 ## Stripe webhooks and fulfillment
 
@@ -81,7 +82,7 @@ Stripe webhook increments credits or inserts rows without dedup key.
 - Flags when: a Stripe webhook handler increments credits (`credits + N`, `increment`, Drizzle `` sql`${users.credits} + 100` ``, or an RPC adding credits) or performs an unkeyed `insert` (not `upsert`) on billing, credits or orders without referencing `event.id`, Checkout `session.id` or a processed-events table or key.
 - Safe pattern: use idempotent `.upsert(...)`, check and record `event.id`, or deduplicate by Checkout Session ID or a unique constraint.
 - Risk: Stripe retries webhooks on timeouts and errors, so unkeyed inserts or increments can apply the same payment more than once.
-- Fix: record `event.id` (or Checkout `session.id`) with a `UNIQUE` constraint and skip processing when already seen, returning `200 OK`.
+- Fix: record `event.id` with a `UNIQUE` constraint and skip processing when already seen, returning `200 OK`. For credit grants, use the Checkout `session.id` as the key because Stripe can sometimes send two different events for the same payment.
 
 ### 5. `stripe/fulfill-unpaid-order` (`critical`, or `medium` for card-only checkouts)
 
@@ -89,9 +90,9 @@ Checkout fulfillment does not check `payment_status`.
 
 - Severity is lowered to `medium` (with an explanatory note) when at least one `checkout.sessions.create` is detected, no `paymentLinks.create` is present and every detected checkout explicitly restricts `payment_method_types` to `["card"]` via an unmutated options object.
 - Flags when: a webhook handler branches on `checkout.session.completed` and grants plans, credits, or access without checking `session.payment_status`.
-- Safe pattern: check `payment_status === "paid"` (or `payment_status !== "unpaid"`) before fulfilling.
+- Safe pattern: check `payment_status !== "unpaid"` before fulfilling. `payment_status === "paid"` also passes but it skips checkouts where Stripe returns `no_payment_required`.
 - Risk: delayed payment methods (bank debits, vouchers) can fire `checkout.session.completed` before payment settles.
-- Fix: check `session.payment_status === "paid"` before fulfilling and handle `checkout.session.async_payment_succeeded` and `async_payment_failed` if delayed methods are enabled.
+- Fix: check `session.payment_status !== "unpaid"` before fulfilling and handle `checkout.session.async_payment_succeeded` and `async_payment_failed` if delayed methods are enabled.
 
 ### 6. `stripe/fulfill-from-success-url` (`critical`, or `medium` for card-only checkouts)
 
@@ -99,7 +100,7 @@ Plan or credit granted from success URL without checking Stripe.
 
 - Uses the same card-only severity downgrade as `stripe/fulfill-unpaid-order`.
 - Flags when: a success/callback route, Server Component, or Server Action (for example `app/success/**`, `app/checkout/success/**`, or a handler reading `searchParams` or query params like `session_id`, `paid`, or `success`) writes credits, subscriptions, or entitlements without calling `stripe.checkout.sessions.retrieve(...)` and checking `payment_status`.
-- Safe pattern: retrieve the session from Stripe on the server and check `payment_status === "paid"` (ideally fulfill only in verified webhooks and keep the success page read-only).
+- Safe pattern: retrieve the session from Stripe on the server and check `payment_status !== "unpaid"` (ideally fulfill only in verified webhooks and keep the success page read-only).
 - Risk: visiting the success URL directly with crafted query params can trigger fulfillment without paying.
 - Fix: fulfill inside verified Stripe webhooks, or retrieve the session from Stripe server-side and check `payment_status` plus idempotency.
 
@@ -120,7 +121,8 @@ Checkout or credit amount comes from client input.
 
 Billing customer ID or target user ID comes from client input.
 
-- Flags when: request body, query params, or Server Action input supply `customerId` (or `customer`) directly into `stripe.billingPortal.sessions.create({ customer: ... })`, `stripe.subscriptions.*`, or `stripe.checkout.sessions.create({ customer: ... })`, or supply `userId` directly into a credit deduction or grant query without using the authenticated session user ID.
+- Flags when: request body, query params, or Server Action input supply `customerId` (or `customer`) directly into `stripe.billingPortal.sessions.create({ customer: ... })`, `stripe.subscriptions.*`, or `stripe.checkout.sessions.create({ customer: ... })` or pass `userId` to a Supabase credit update without using the authenticated session user ID.
+- Not detected: Prisma or Drizzle credit updates where only the user ID comes from the client, such as `where: { id: body.userId }`.
 - Safe pattern: derive `userId` and Stripe `customerId` from the authenticated user record (`getUser()` or `getClaims()`, then DB lookup).
 - Risk: a caller can open another customer's Billing Portal, manage another subscription, or spend/grant credits on someone else's account.
 - Fix: look up the user ID and Stripe customer ID server-side from the authenticated session.
@@ -143,9 +145,22 @@ Credit or plan field updated directly from browser code.
 - Risk: even if RLS blocks it today, writing balances or plans from browser code breaks as soon as a policy is loosened.
 - Fix: move credit, balance and plan mutations to server-side handlers or RPCs backed by verified auth or Stripe webhooks.
 
+### 11. `billing/plan-from-client` (`critical`)
+
+Plan or tier saved to an account comes from client input.
+
+- Flags when: a Route Handler or Server Action updates a plan field (`plan`, `tier`, `subscription_tier`, `planType` and similar) on a user, profile, subscription, organization or similar table with a value from the request. Covers Supabase, Prisma, Drizzle and Mongoose updates.
+- Checking that the plan name is valid (`["free", "pro"].includes(plan)`) does not count as safe because the user can still pick `pro`.
+- Lowered to `medium` (with a note) when a payment check is found but the plan still comes from the request, when paid plans are only blocked under a condition (`if (paymentsEnabled && plan !== "free") return ...`) or when there is a permission check the scanner does not recognize, such as `requireFounder()`, `is_owner` or a non admin role.
+- Ignored: admin checks, internal routes with a secret header, development only routes, plan changes billed through `stripe.subscriptions.update`, code that only allows `free` or a downgrade, writes with a pending status and unrelated tables such as `workouts`.
+- Not detected: custom column names, plans calculated from the request in several steps and `.update(body)` with the whole request body.
+- Safe pattern: read the plan from a verified Stripe webhook, a retrieved Stripe session or a stored order.
+- Risk: a user can send any plan name and give themselves a paid plan.
+- Fix: set the plan after a verified payment. If only staff should change plans, require an admin check.
+
 ## Paid API abuse and exposed keys
 
-### 11. `api/paid-route-no-auth` (`critical`)
+### 12. `api/paid-route-no-auth` (`critical`)
 
 Paid API route has no detected auth or signature check.
 
@@ -153,12 +168,14 @@ Paid API route has no detected auth or signature check.
 - Ignored: local non-paid functions sharing a Vercel AI SDK name (such as a local `embed()` helper) and fixed-recipient Resend helpers (including when every call passes a string literal or `process.env.X` for `to`).
 - Accepted auth checks: NextAuth/Auth.js `auth()`, `getServerSession()`, Clerk `auth()` / `currentUser()`, Firebase `verifyIdToken()`, `jose` `jwtVerify()` (uncaught, fail-closed `try/catch` or via a helper whose return value is guarded in the route, `decodeJwt()` is not accepted), Supabase `getUser()` / `getClaims()`, verified webhook signatures (Stripe `constructEvent`, Svix, or provider HMAC checks) and fail-closed inbound secret header checks via `req.headers.get(...)` or Next.js `headers().get(...)` against secret env vars (names containing `SECRET`, `KEY`, `TOKEN` or `PASSWORD` as whole `_`-separated parts, excluding `PUBLIC`, `PUBLISHABLE`, `ANON` and spoofable headers like `origin`, `referer`, `host`, `user-agent` or `x-forwarded-*`).
 - Unresolved guarded helpers (such as `getSession()` or `getCurrentUser()` imported from a monorepo package like `@repo/auth` or a 2-hop helper) are reported at `medium` so they do not fail CI at the default `--fail-on high` threshold.
+- Lowered to `medium` (with a note) when a rate limit result is checked and blocks the request before the paid call. A limiter whose result is ignored stays `critical`.
+- Lowered to `medium` (with a note) for login, signup, password reset, verification, welcome and newsletter emails, since these usually can't require a login. Routes where the caller writes the email content stay `critical`.
 - Bare Supabase `getSession()` is not accepted because Supabase documents that server code should not trust it.
 - Next.js 16 `proxy.ts` and `middleware.ts` are detected and noted on unauthenticated route findings so you can check whether they protect the route without lowering severity since many only refresh sessions.
 - Risk: unauthenticated callers or bots can hit paid AI or email endpoints directly and run up charges.
 - Fix: require verified auth (or a webhook/cron signature) and return `401` or `403` before calling the paid provider.
 
-### 12. `api/client-chosen-model` (`high`)
+### 13. `api/client-chosen-model` (`high`)
 
 AI model name comes from client input without an allowlist.
 
@@ -167,7 +184,7 @@ AI model name comes from client input without an allowlist.
 - Risk: callers can swap a cheap default model for the most expensive one on the account.
 - Fix: validate `model` against a server-side allowlist (for example `z.enum([...])`) or hardcode it on the server.
 
-### 13. `api/open-email-relay` (`high`)
+### 14. `api/open-email-relay` (`high`)
 
 Email route lets caller control both recipient and content.
 
@@ -176,12 +193,13 @@ Email route lets caller control both recipient and content.
 - Risk: attackers can use your Resend account and domain reputation for spam or phishing and run up overage charges.
 - Fix: hardcode either the recipient or the template and add auth, CAPTCHA, or rate limiting on public forms.
 
-### 14. `keys/secret-exposed-to-client` (`critical`)
+### 15. `keys/secret-exposed-to-client` (`critical`)
 
 Secret key prefixed with `NEXT_PUBLIC_` or hardcoded in source code.
 
 - Flags when: a sensitive key name (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `RESEND_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_SECRET_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`, `TWILIO_AUTH_TOKEN`) is prefixed with `NEXT_PUBLIC_`, or a full-length literal provider key appears in client or server source code (`sk-proj-...`, `sk-ant-...`, `sk_live_...`, `rk_live_...`, `whsec_...`, Supabase `sb_secret_...` and `re_[A-Za-z0-9_]{32,}` in key/Resend context).
 - Ignored: bare `re_` prefixes (which match Stripe refund IDs like `re_1N2x...`) and non-public `process.env.OPENAI_API_KEY` in `"use client"` files (Next.js strips non-`NEXT_PUBLIC_` env vars from browser bundles).
+- Test files (`*.test.*`, `*.spec.*`, `__tests__/`): `whsec_...` values are ignored because webhook tests need one to sign fixtures. Other full length keys are reported at `medium`.
 - Safe pattern: server-only `process.env.<KEY>` without `NEXT_PUBLIC_`.
 - Risk: `NEXT_PUBLIC_` env vars and literal keys in client modules are bundled straight into browser JavaScript.
 - Fix: remove the `NEXT_PUBLIC_` prefix, keep SDK calls on the server and rotate any key that was ever committed or deployed.

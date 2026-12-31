@@ -41,7 +41,7 @@ Current version: `v0.2.0` (Apache-2.0, Node.js >= 20). Rule details are in [RULE
 
 Included:
 
-- 14 static rules for Next.js App Router, Server Actions, Stripe, Supabase, Vercel AI SDK, OpenAI (v4+), Anthropic and Resend.
+- 15 static rules for Next.js App Router, Server Actions, Stripe, Supabase, Vercel AI SDK, OpenAI (v4+), Anthropic and Resend.
 - Auto-detection of stack dependencies (`package.json`), Next.js `proxy.ts` and `middleware.ts`, `tsconfig.json` `paths` aliases and barrel re-exports.
 - Per-file error isolation. Files that fail to read or crash are skipped and listed, files with syntax errors are reported under `parsedWithErrors` while rules still run on TypeScript's recovered AST.
 - Card-only `stripe/fulfill-unpaid-order` and `stripe/fulfill-from-success-url` findings are lowered to `medium` (with a note) when at least one `checkout.sessions.create` is found, no `paymentLinks.create` is present and every detected checkout restricts `payment_method_types` to `["card"]`.
@@ -62,7 +62,7 @@ Out of scope for v1:
 - `src/cli/` handles the CLI entry, `--help`, `--version`, `rules` and exit codes (`0`, `1`, `2`).
 - `src/detector/` detects Next.js (`proxy.ts` and `middleware.ts`), Stripe, Supabase, AI SDKs and Resend.
 - `src/core/` holds the iterative AST walker, `tsconfig` path and barrel resolver, runner, rule metadata and inline suppressions.
-- `src/rules/` groups the 14 rules under `stripe/`, `billing/`, `api/` and `keys/`.
+- `src/rules/` groups the 15 rules under `stripe/`, `billing/`, `api/` and `keys/`.
 - `src/reporters/` formats terminal, Markdown (`--format md`) and JSON (`--format json`) output.
 - `examples/vulnerable-app/` provides sample vulnerable routes for local testing.
 - `test/` runs unit and regression tests with Node's built-in test runner.

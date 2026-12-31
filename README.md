@@ -63,12 +63,12 @@ Found 12 issues: 9 critical, 3 high
 
 The full route and more vulnerable code are in [examples/vulnerable-app](./examples/vulnerable-app).
 
-## What it checks (v1, 14 rules)
+## What it checks (v1, 15 rules)
 
 | Area | What it catches |
 | --- | --- |
 | **Stripe webhooks and fulfillment** | Unverified routes, `req.json()` before `constructEvent`, empty webhook secrets, missing `event.id` or session deduplication, fulfilling without checking `payment_status`, granting access from success-page URL params |
-| **Pricing, billing IDs and credits** | Client supplied checkout or credit amounts (including `{ increment: body.credits }`), client-supplied `customerId` or `userId`, non-atomic credit check-and-subtract logic, credit, plan or `is_premium` writes in `"use client"` files |
+| **Pricing, billing IDs and credits** | Client supplied checkout or credit amounts (including `{ increment: body.credits }`), client-supplied `customerId` or `userId`, plans or tiers taken from the request, non-atomic credit check-and-subtract logic, credit, plan or `is_premium` writes in `"use client"` files |
 | **Paid APIs and exposed keys** | Paid AI (including image and speech) or email routes without verified auth or signature checks, client-chosen AI models without an allowlist, open email relays, `NEXT_PUBLIC_` or hardcoded secret keys |
 
 Full rule details, safe patterns and exemptions are in [RULES.md](./RULES.md). Design notes are in [DESIGN.md](./DESIGN.md).
@@ -96,14 +96,14 @@ After releasing `v0.2.0` I scanned **15 additional public Next.js App Router rep
 
 | Category | Findings | Notes |
 | --- | ---: | --- |
-| Real bugs | 7 | Across 3 repos (1 unused `billingPortal` IDOR, 2 `fulfill-unpaid-order` with delayed methods allowed, 1 unauth AI Server Action reported twice, 1 spoofable origin check on an email route, 1 empty secret fallback on `stripe` `< 22.6.2`. Reported privately, unfixed repos are not named) |
+| Real bugs | 7 | 6 different bugs across 3 repos (1 unused `billingPortal` IDOR, 2 `fulfill-unpaid-order` with delayed methods allowed, 1 unauth AI Server Action reported twice, 1 spoofable origin check on an email route, 1 empty secret fallback on `stripe` `< 22.6.2`. Reported privately, unfixed repos are not named) |
 | Non-atomic check-before-create | 1 | Lookup before `.create()` without an atomic key |
 | Public docs/demo AI chat route | 1 | Unauthenticated `streamText` in a docs app (`proxy.ts` does no auth) |
 | Latent (card-only) | 4 | Across 4 repos, lowered to `medium` when all checkouts restrict `payment_method_types: ["card"]` |
 | Transactional / auth / newsletter emails | 7 | Across 3 repos, intentionally unauthenticated (need rate limiting or CAPTCHA rather than login) |
 | False positives on safe code or tests | 5 | Across 4 repos (`stripe.parseEventNotification`, a Standard Webhooks test vector in a `.test.ts` file, `error instanceof Error` catch narrowing, a subscription-status spread helper and 2 hop idempotent credit grants) |
 
-The unseen run surfaced three clear follow up items (`stripe.parseEventNotification`, test-file vectors and transactional auth/newsletter emails), tracked in [issue #5](https://github.com/jameyvandalen/nofreeride/issues/5).
+The unseen run surfaced three clear follow up items (`stripe.parseEventNotification`, test-file vectors and transactional auth/newsletter emails), tracked in [issue #5](https://github.com/jameyvandalen/nofreeride/issues/5). After `v0.2.0`, webhook secrets in test files are ignored and account or newsletter emails are reported as `medium`.
 
 ## Why not Semgrep or an AI review?
 
