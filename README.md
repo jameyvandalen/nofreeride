@@ -88,7 +88,7 @@ On `v0.2.0`, I scanned 32 public Next.js + Stripe + Supabase + AI repositories l
 
 Excluding the 21 demo only SDK example routes, 16 of the remaining 38 findings were real bugs. Because `v0.1.2` and `v0.2.0` were tuned on these same 27 repos, the unseen repo run below measures first-run behavior out of sample.
 
-Clean reference templates with 0 findings on `v0.2.0`: `vercel/chatbot` (`a8989b5`), `nextjs/saas-starter` (`6e33e58`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
+Clean reference templates with 0 findings on `v0.3.0`: `vercel/chatbot` (`a8989b5`), `nextjs/saas-starter` (`6e33e58`), and `KolbySisk/next-supabase-stripe-starter` (`9839fd4`).
 
 ### Unseen repos (first run on published `v0.2.0`)
 
@@ -103,7 +103,7 @@ After releasing `v0.2.0` I scanned **15 additional public Next.js App Router rep
 | Transactional / auth / newsletter emails | 7 | Across 3 repos, intentionally unauthenticated (need rate limiting or CAPTCHA rather than login) |
 | False positives on safe code or tests | 5 | Across 4 repos (`stripe.parseEventNotification`, a Standard Webhooks test vector in a `.test.ts` file, `error instanceof Error` catch narrowing, a subscription-status spread helper and 2 hop idempotent credit grants) |
 
-The unseen run surfaced three clear follow up items (`stripe.parseEventNotification`, test-file vectors and transactional auth/newsletter emails), tracked in [issue #5](https://github.com/jameyvandalen/nofreeride/issues/5). After `v0.2.0`, webhook secrets in test files are ignored and account or newsletter emails are reported as `medium`.
+The unseen run surfaced three clear follow up items (`stripe.parseEventNotification`, test-file vectors and transactional auth/newsletter emails), tracked in [issue #5](https://github.com/jameyvandalen/nofreeride/issues/5). Since `v0.3.0`, webhook secrets in test files are ignored and account or newsletter emails are reported as `medium`.
 
 ## Why not Semgrep or an AI review?
 
@@ -137,7 +137,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - run: npx nofreeride@0.2.0 --format md
+      - run: npx nofreeride@0.3.0 --format md
 ```
 
 Output formats: `--format terminal` (default), `--format md`, `--format json`.

@@ -1,4 +1,4 @@
-# Rules (`v0.2.0`)
+# Rules (`v0.3.0`)
 
 `nofreeride` includes 15 v1 rules. It reports only what the static checker found, using factual headlines and stable rule IDs for CI config, JSON output and inline ignores. Companion design notes are in [DESIGN.md](./DESIGN.md).
 
